@@ -3,7 +3,8 @@
 const $app = document.getElementById('app');
 const $ov = document.createElement('div'); document.body.appendChild($ov);
 const S = { store: null, trips: [], places: [], family: [], view: { name: 'home' }, stack: [], kr: null, world: null,
-  sel: { kr: null, sido: {}, world: null }, z: 1.35, wpos: null, menu: false, ov: null, draft: null, pick: null, filter: '전체', busy: false };
+  sel: { kr: null, sido: {}, world: null }, z: 1.35, wpos: null, menu: false, ov: null, draft: null, pick: null, filter: '전체', busy: false,
+  shares: [], viewer: null, locked: false, lockMsg: '', forgot: false, signAuto: true };
 /* 데이터 형식 버전. 저장 형식을 바꿀 때만 올리고, 아래 migrate에 옛 형식 → 새 형식 변환을 한 단계씩 더한다.
    앱 화면을 고치는 일반 업데이트에서는 그대로 둔다. */
 const DATA_VERSION = 2;
@@ -94,6 +95,25 @@ function toast(msg) {
   document.body.appendChild(d); setTimeout(() => d.remove(), 2600);
 }
 const photoUrl = (id) => (id && S.store ? S.store.photoUrl(id) : '');
+const RO = () => !!S.viewer;
+const LS = {
+  get: (k) => { try { return localStorage.getItem(k); } catch (e) { return null; } },
+  set: (k, v) => { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) { /* 무시 */ } }
+};
+const isAuto = () => LS.get('ft.auto') === '1';
+const hasPin = () => !!LS.get('ft.pin');
+const needConnect = () => !!(S.store && S.store.kind === 'drive' && !S.store.connected);
+const canLock = () => hasPin() && S.store && S.store.kind !== 'view' && S.view.name !== 'signin' && (S.store.kind !== 'drive' || isAuto());
+function applyBig() { document.body.classList.toggle('big', LS.get('ft.big') === '1'); }
+const CLOSED = ['폐업', '이전', '휴업'];
+function closedText(p) { const c = p && p.closed; if (!c || !c.kind) return ''; return c.kind + (c.since ? ' · ' + dot(c.since) + '부터' : ''); }
+function mapHref(p) {
+  const q = (p.address || ((areaLabel(p.area) || '') + ' ' + p.name)).trim();
+  return p.area && p.area.k === 'w' ? 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(q) : 'https://map.naver.com/p/search/' + encodeURIComponent(q);
+}
+function switchRow(act, on, title, sub) {
+  return `<button type="button" class="swrow" data-act="${act}" role="switch" aria-checked="${on}"><span class="t"><b>${title}</b>${sub ? `<small>${sub}</small>` : ''}</span><span class="sw${on ? ' on' : ''}" aria-hidden="true"><i></i></span></button>`;
+}
 
 /* ================= 이동 ================= */
 function go(name, args) { S.stack.push(S.view); S.view = Object.assign({ name }, args || {}); S.ov = null; S.menu = false; render(true); }
@@ -120,26 +140,35 @@ function vHome() {
   const krSet = new Set(), wSet = new Set();
   S.trips.forEach((t) => (t.places || []).forEach((p) => (p.k === 'kr' ? krSet.add(p.sido) : wSet.add(p.region))));
   const recent = S.trips.slice().sort(byRecent).slice(0, 3);
-  return `<a class="ib" href="#" data-act="go" data-v="settings" aria-label="설정 · 가족" style="position:absolute;right:12px;top:12px;z-index:2">${ico.gear}</a>
+  const big = LS.get('ft.big') === '1';
+  const corner = RO() ? `<button class="ib" data-act="bigtext" aria-pressed="${big}" style="position:absolute;right:10px;top:12px;z-index:2;width:auto;padding:0 12px;border:1.5px solid var(--ink);font-weight:700;font-size:14px">${big ? '글씨 보통' : '글씨 크게'}</button>`
+    : `<a class="ib" href="#" data-act="go" data-v="settings" aria-label="설정 · 가족" style="position:absolute;right:12px;top:12px;z-index:2">${ico.gear}</a>`;
+  return `${corner}
   <div class="pad" style="text-align:center;padding-top:34px">
     <img src="img/mountain.png" alt="" style="width:86px">
     <h1 style="margin:4px 0 0;font-size:32px;line-height:1.15;letter-spacing:-.5px">우리 가족<br>여행기록</h1>
+    ${RO() ? `<span class="viewtag">보기 전용${S.viewer.name ? ' · ' + esc(S.viewer.name) : ''}</span>` : ''}
     <div class="stat" style="margin-top:8px"><span>여행 <b>${S.trips.length}</b></span><span>시·도 <b>${krSet.size}</b>/17</span><span>해외 권역 <b>${wSet.size}</b>/17</span></div>
     <img src="img/hero.jpg" alt="지도를 함께 보며 웃는 가족 그림" style="width:240px;height:240px;margin-top:4px;-webkit-mask-image:radial-gradient(circle,#000 60%,transparent 72%);mask-image:radial-gradient(circle,#000 60%,transparent 72%)">
   </div>
   <nav class="pad" style="display:flex;flex-direction:column;gap:12px" aria-label="메뉴">
     <button class="menu" data-act="go" data-v="kr">${ico.kr}<span>국내 여행</span>${ico.chev}</button>
     <button class="menu" data-act="go" data-v="world">${ico.globe}<span>해외 여행</span>${ico.chev}</button>
-    <button class="menu" data-act="new">${ico.pen}<span>여행 기록하기</span>${ico.chev}</button>
+    ${RO() ? '' : `<button class="menu" data-act="new">${ico.pen}<span>여행 기록하기</span>${ico.chev}</button>`}
   </nav>
+  ${connectBar()}
   <section class="pad sec">${S.trips.length ? `<h2>최근 여행</h2>${recent.map(tripRow).join('')}` :
-    `<div class="card" style="text-align:center"><img src="img/empty.png" alt="" style="width:150px"><p style="margin:6px 0 12px">아직 기록한 여행이 없어요.</p>
+    RO() ? '<div class="empty"><img src="img/empty.png" alt="">아직 공유된 여행이 없어요</div>' : `<div class="card" style="text-align:center"><img src="img/empty.png" alt="" style="width:150px"><p style="margin:6px 0 12px">아직 기록한 여행이 없어요.</p>
       <button class="btn" data-act="sample">예시 여행으로 둘러보기</button><p class="note">예시는 설정에서 한 번에 지울 수 있어요.</p></div>`}</section>
   ${backupNag()}
-  <p class="note pad" style="text-align:center;margin-top:20px">저장 위치: ${esc(S.store ? S.store.label : '저장할 수 없음')}</p>
+  <p class="note pad" style="text-align:center;margin-top:20px">${RO() ? (S.viewer.updatedAt ? esc(dot(S.viewer.updatedAt.slice(0, 10))) + ' 기준 · ' : '') + '가족이 보내 준 보기 전용 링크예요' : '저장 위치: ' + esc(S.store ? S.store.label : '저장할 수 없음')}</p>
   <img src="img/ground.png" alt="" style="display:block;width:100%;margin-top:10px">`;
 }
 
+function connectBar() {
+  if (!needConnect() || S.view.name === 'signin') return '';
+  return `<div class="pad"><div class="card" style="display:flex;align-items:center;gap:10px;padding:10px 14px"><span style="flex:1;font-size:13px;line-height:1.5">휴대폰에 보관한 기록을 보여 주고 있어요. 새로 저장하려면 드라이브에 연결해요.</span><button class="btn sm dark" data-act="connect">연결</button></div></div>`;
+}
 function backupNag() {
   if (!S.store || S.store.kind !== 'local' || !S.trips.length) return '';
   let last = ''; try { last = localStorage.getItem('ft.lastBackup') || ''; } catch (e) { /* 무시 */ }
@@ -178,7 +207,7 @@ function vKr() {
       <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
         ${isMetro(sel) ? '' : `<button class="btn sm dark" data-act="sido" data-k="${sel}">시·군 지도 ${ico.chev}</button>`}
         <button class="btn sm" data-act="places" data-a="${esc('kr|' + sel + '|')}">장소 ${pl}곳</button>
-        <button class="btn sm" data-act="new" data-a="${esc('kr|' + sel + '|')}">+ 기록</button>
+        ${RO() ? '' : `<button class="btn sm" data-act="new" data-a="${esc('kr|' + sel + '|')}">+ 기록</button>`}
       </div></div>`;
   }
   return top('국내 여행', '', `<span style="width:44px;font-size:12px;font-weight:700;text-align:center">${visited}/17</span>`) +
@@ -205,7 +234,7 @@ function vSido() {
     const pl = S.places.filter((p) => p.area && areaKey(p.area) === a).length;
     card = `<div class="card"><div style="display:flex;align-items:baseline;gap:8px"><h2 style="margin:0;flex:1">${esc(si.name)}</h2><span class="mut" style="font-size:13px">여행 ${ts.length}번</span></div>
       ${ts.map(tripRow).join('') || '<p class="note">아직 이곳 여행 기록이 없어요.</p>'}
-      <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap"><button class="btn sm dark" data-act="places" data-a="${esc(a)}">장소 모아보기 · ${pl}곳</button><button class="btn sm" data-act="new" data-a="${esc(a)}">+ 기록</button></div></div>`;
+      <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap"><button class="btn sm dark" data-act="places" data-a="${esc(a)}">장소 모아보기 · ${pl}곳</button>${RO() ? '' : `<button class="btn sm" data-act="new" data-a="${esc(a)}">+ 기록</button>`}</div></div>`;
   }
   return top(G.name, '국내 여행', `<span style="width:44px;font-size:12px;font-weight:700;text-align:center">${visited}/${G.items.length}</span>`) +
     `<div class="pad"><div class="mapbox" style="max-width:${G.w}px"><svg viewBox="0 0 ${G.w} ${G.h}" role="img" aria-label="${esc(G.name)} 시·군 지도">${paths}<path d="${G.borders}" fill="none" stroke="#2A2A2A" stroke-width="1" stroke-linejoin="round" pointer-events="none"/>${outline}${labels}</svg></div>${legend(false)}${card}</div>`;
@@ -233,7 +262,7 @@ function vWorld() {
     const pl = S.places.filter((p) => p.area && areaKey(p.area) === a).length;
     card = `<div class="card"><div style="display:flex;align-items:baseline;gap:8px"><h2 style="margin:0;flex:1">${esc(sel)}</h2><span class="mut" style="font-size:13px">여행 ${ts.length}번</span></div>
       ${ts.map(tripRow).join('') || '<div class="empty"><img src="img/empty.png" alt="">아직 안 가 본 곳이에요</div>'}
-      <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap"><button class="btn sm dark" data-act="places" data-a="${esc(a)}">장소 모아보기 · ${pl}곳</button><button class="btn sm" data-act="new" data-a="${esc(a)}">+ 기록</button></div></div>`;
+      <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap"><button class="btn sm dark" data-act="places" data-a="${esc(a)}">장소 모아보기 · ${pl}곳</button>${RO() ? '' : `<button class="btn sm" data-act="new" data-a="${esc(a)}">+ 기록</button>`}</div></div>`;
   }
   const right = `<button class="ib" data-act="menu" aria-label="권역 목록으로 고르기">${ico.list}</button>`;
   return top('해외 여행', Object.keys(ws.r).length + ' / 17 권역', right) +
@@ -258,27 +287,29 @@ function vTrip() {
   const cover = (t.photos || [])[0];
   const fam = (t.family || []).map((id) => S.family.find((f) => f.id === id)).filter(Boolean);
   const pl = S.places.flatMap((p) => p.visits.filter((v) => v.tripId === t.id).map((v) => ({ p, v })));
-  const right = `<button class="ib" data-act="share" aria-label="공유">${ico.share}</button><button class="ib" data-act="edit" data-id="${esc(t.id)}" aria-label="수정">${ico.edit}</button>`;
+  const right = RO() ? '' : `<button class="ib" data-act="share" aria-label="공유 링크">${ico.share}</button><button class="ib" data-act="edit" data-id="${esc(t.id)}" aria-label="수정">${ico.edit}</button>`;
   return top('', '', right) + `
   <div class="polar"><img class="tape" src="img/tape.png" alt=""><div class="pic">${cover ? `<img src="${esc(photoUrl(cover.thumb || cover.id))}" alt="대표 사진" data-act="lb" data-scope="trip" data-i="0">` : '<span class="mut" style="font-size:13px">사진이 없어요</span>'}</div></div>
   <div class="pad" style="margin-top:20px">
     <h1 style="margin:0;font-size:28px;line-height:1.2;letter-spacing:-.4px">${esc(t.title)}</h1>
     <p style="margin:6px 0 0;font-size:15px">${esc(range(t))} · ${nights(t)}</p>
     <div class="chips" style="margin-top:8px">${(t.places || []).map((p) => `<span class="chip">${p.k === 'w' ? flag(p.iso) + ' ' : ''}${esc(areaLabel(p))}</span>`).join('')}</div>
-    ${fam.length ? `<div class="chips" style="margin-top:8px" aria-label="함께 간 가족">${fam.map((f) => { const a = age(f.birth, t.start); return `<span class="chip on">${esc(f.name)}${a != null ? ' ' + a + '살' : ''}</span>`; }).join('')}</div>` : ''}
+    ${fam.length ? `<div class="chips" style="margin-top:8px" aria-label="함께 간 가족">${fam.map((f) => { const a = t.famAges ? t.famAges[f.id] : age(f.birth, t.start); return `<span class="chip on">${esc(f.name)}${a != null ? ' ' + a + '살' : ''}</span>`; }).join('')}</div>` : ''}
     ${t.memo ? `<p style="white-space:pre-wrap;margin:16px 0 0">${esc(t.memo)}</p>` : ''}
     ${(t.photos || []).length ? `<section class="sec"><h2>사진 <span class="mut" style="font-weight:500">${t.photos.length}장</span></h2><div class="grid4">${t.photos.map((p, i) => `<button class="ph" data-act="lb" data-scope="trip" data-i="${i}" aria-label="사진 ${i + 1} 크게 보기"><img src="${esc(photoUrl(p.thumb || p.id))}" alt="" loading="lazy"></button>`).join('')}</div></section>` : ''}
-    <section class="sec"><div style="display:flex;align-items:center"><h2 style="flex:1;margin:0">다녀온 장소 <span class="mut" style="font-weight:500">${pl.length}곳</span></h2><button class="btn sm" data-act="visitadd" data-trip="${esc(t.id)}">+ 장소</button></div>
-      ${pl.map(({ p, v }) => visitRowShort(p, v)).join('') || '<p class="note">식당, 카페, 명소 같은 장소를 남겨 두면 지역별로 모아 볼 수 있어요.</p>'}</section>
-    <div style="margin-top:28px"><button class="btn" data-act="deltrip" data-id="${esc(t.id)}" style="border-style:dashed">이 여행 지우기</button></div>
+    <section class="sec"><div style="display:flex;align-items:center"><h2 style="flex:1;margin:0">다녀온 장소 <span class="mut" style="font-weight:500">${pl.length}곳</span></h2>${RO() ? '' : `<button class="btn sm" data-act="visitadd" data-trip="${esc(t.id)}">+ 장소</button>`}</div>
+      ${pl.map(({ p, v }) => visitRowShort(p, v)).join('') || (RO() ? '<p class="note">등록된 장소가 없어요.</p>' : '<p class="note">식당, 카페, 명소 같은 장소를 남겨 두면 지역별로 모아 볼 수 있어요.</p>')}</section>
+    ${RO() ? '' : `<div style="margin-top:28px"><button class="btn" data-act="deltrip" data-id="${esc(t.id)}" style="border-style:dashed">이 여행 지우기</button></div>`}
   </div>`;
 }
 function placeRow(p) {
   const st = placeStats(p);
-  return `<button class="row" data-act="place" data-id="${esc(p.id)}"><span class="tag">${esc(p.type)}</span><span class="t"><b>${esc(p.name)}</b><small>${st.avg ? '<span style="color:var(--c0)">★ ' + st.avg.toFixed(1) + '</span> · ' : ''}방문 ${st.n}번${st.last ? ' · 최근 ' + esc(dot(st.last)) : ''}</small></span>${ico.chev}</button>`;
+  const gone = p.closed && p.closed.kind;
+  return `<button class="row${gone ? ' gone' : ''}" data-act="place" data-id="${esc(p.id)}"><span class="tag">${esc(p.type)}</span><span class="t"><b>${esc(p.name)}${gone ? `<span class="gonetag">${esc(gone)}</span>` : ''}</b><small>${p.address ? esc(p.address) + ' · ' : ''}${st.avg ? '<span style="color:var(--c0)">★ ' + st.avg.toFixed(1) + '</span> · ' : ''}방문 ${st.n}번${st.last ? ' · 최근 ' + esc(dot(st.last)) : ''}</small></span>${ico.chev}</button>`;
 }
 function visitRowShort(p, v) {
-  return `<button class="row" data-act="place" data-id="${esc(p.id)}"><span class="tag">${esc(p.type)}</span><span class="t"><b>${esc(p.name)}</b><small><span style="color:var(--c0)">${v.rating ? starText(v.rating) : ''}</span>${v.rating && v.memo ? ' · ' : ''}${esc(v.memo || '')}</small></span>${ico.chev}</button>`;
+  const gone = p.closed && p.closed.kind;
+  return `<button class="row${gone ? ' gone' : ''}" data-act="place" data-id="${esc(p.id)}"><span class="tag">${esc(p.type)}</span><span class="t"><b>${esc(p.name)}${gone ? `<span class="gonetag">${esc(gone)}</span>` : ''}</b><small><span style="color:var(--c0)">${v.rating ? starText(v.rating) : ''}</span>${v.rating && v.memo ? ' · ' : ''}${esc(v.memo || '')}</small></span>${ico.chev}</button>`;
 }
 
 /* ================= 화면: 장소 하나 (방문 기록) ================= */
@@ -287,19 +318,23 @@ function vPlace() {
   if (!p) return top('장소') + '<p class="empty">장소를 찾을 수 없어요.</p>';
   const st = placeStats(p);
   const vs = p.visits.slice().sort((a, b) => b.date.localeCompare(a.date));
-  return top(p.name, areaLabel(p.area) || p.area.region, `<button class="ib" data-act="placeedit" data-id="${esc(p.id)}" aria-label="이름·유형 고치기">${ico.edit}</button>`) + `<div class="pad">
-    <div style="display:flex;align-items:center;gap:10px;margin-top:6px"><span class="tag">${esc(p.type)}</span>
+  const gone = closedText(p);
+  return top(p.name, areaLabel(p.area) || p.area.region, RO() ? '' : `<button class="ib" data-act="placeedit" data-id="${esc(p.id)}" aria-label="장소 정보 고치기">${ico.edit}</button>`) + `<div class="pad">
+    <div style="display:flex;align-items:center;gap:10px;margin-top:6px"><span class="tag">${esc(p.type)}</span>${gone ? `<span class="gonetag" style="margin:0">${esc(p.closed.kind)}</span>` : ''}
       <span style="font-size:20px;color:var(--c0);font-weight:700">${st.avg ? '★ ' + st.avg.toFixed(1) : ''}</span><span class="mut">방문 ${st.n}번</span></div>
-    <div style="margin-top:14px"><button class="btn dark" data-act="visitadd" data-place="${esc(p.id)}">+ 이번 방문 기록하기</button></div>
+    ${gone ? `<div class="card" style="border-style:dashed;padding:10px 14px"><b>${esc(gone)}</b>${p.closed.note ? `<p class="mut" style="margin:2px 0 0;font-size:14px">${esc(p.closed.note)}</p>` : ''}</div>` : ''}
+    ${p.address ? `<p style="margin:12px 0 0;font-size:15px">${esc(p.address)}</p>` : ''}
+    <a class="btn sm" href="${esc(mapHref(p))}" target="_blank" rel="noopener" style="display:inline-flex;margin-top:8px">${p.area && p.area.k === 'w' ? '구글 지도' : '네이버 지도'}에서 보기</a>
+    ${RO() ? '' : `<div style="margin-top:14px"><button class="btn dark" data-act="visitadd" data-place="${esc(p.id)}">+ 이번 방문 기록하기</button></div>`}
     <section class="sec"><h2>방문 기록</h2>
     ${vs.map((v) => { const t = v.tripId && S.trips.find((x) => x.id === v.tripId); return `<article class="card" style="margin-top:10px">
       <div style="display:flex;align-items:center;gap:8px"><b style="flex:1">${esc(dot(v.date))}</b><span style="color:var(--c0);letter-spacing:1px" aria-label="별 ${v.rating || 0}개">${starText(v.rating)}</span>
-        <button class="ib" style="width:36px;height:36px" data-act="visitedit" data-place="${esc(p.id)}" data-visit="${esc(v.id)}" aria-label="이 방문 고치기">${ico.edit}</button></div>
+        ${RO() ? '' : `<button class="ib" style="width:36px;height:36px" data-act="visitedit" data-place="${esc(p.id)}" data-visit="${esc(v.id)}" aria-label="이 방문 고치기">${ico.edit}</button>`}</div>
       ${v.memo ? `<p style="margin:6px 0 0;white-space:pre-wrap">${esc(v.memo)}</p>` : ''}
       ${(v.photos || []).length ? `<div class="grid4" style="margin-top:8px">${v.photos.map((ph, i) => `<button class="ph" data-act="lb" data-scope="visit" data-place="${esc(p.id)}" data-visit="${esc(v.id)}" data-i="${i}" aria-label="사진 크게 보기"><img src="${esc(photoUrl(ph.thumb || ph.id))}" alt=""></button>`).join('')}</div>` : ''}
       ${t ? `<button class="chip ghost" style="margin-top:8px" data-act="trip" data-id="${esc(t.id)}">여행 · ${esc(t.title)}</button>` : ''}
     </article>`; }).join('') || '<p class="note">아직 방문 기록이 없어요.</p>'}</section>
-    <div style="margin-top:24px"><button class="btn" data-act="pdel" data-id="${esc(p.id)}" style="border-style:dashed">이 장소 지우기</button></div></div>`;
+    ${RO() ? '</div>' : `<div style="margin-top:24px"><button class="btn" data-act="pdel" data-id="${esc(p.id)}" style="border-style:dashed">이 장소 지우기</button></div></div>`}`;
 }
 
 /* ================= 화면: 장소 모아보기 ================= */
@@ -308,7 +343,7 @@ function vPlaces() {
   const a = S.view.a, area = areaFromKey(a);
   const all = S.places.filter((p) => p.area && (areaKey(p.area) === a || (area.k === 'kr' && !area.sigun && p.area.k === 'kr' && p.area.sido === area.sido)));
   const f = S.filter;
-  const list = (f === '전체' ? all : all.filter((p) => p.type === f)).sort((x, y) => (placeStats(y).avg - placeStats(x).avg) || placeStats(y).last.localeCompare(placeStats(x).last));
+  const list = (f === '전체' ? all : all.filter((p) => p.type === f)).sort((x, y) => (!!(x.closed && x.closed.kind) - !!(y.closed && y.closed.kind)) || (placeStats(y).avg - placeStats(x).avg) || placeStats(y).last.localeCompare(placeStats(x).last));
   const title = area.k === 'kr' ? (area.sigun || sidoBy(area.sido).name) : area.region;
   return top(title + ' 장소', area.k === 'kr' && area.sigun ? sidoBy(area.sido).name : '') + `<div class="pad">
     <div class="chips" role="group" aria-label="장소 유형" style="flex-wrap:nowrap;overflow-x:auto;padding:4px 0">${['전체'].concat(TYPES).map((t) => {
@@ -316,13 +351,15 @@ function vPlaces() {
       return `<button class="chip${f === t ? ' on' : ''}" style="flex:none" data-act="filter" data-t="${t}" aria-pressed="${f === t}">${t} ${n}</button>`;
     }).join('')}</div>
     ${list.map(placeRow).join('') || '<div class="empty"><img src="img/empty.png" alt="">아직 등록한 장소가 없어요</div>'}
-    <div style="margin-top:18px"><button class="btn dark" data-act="visitadd" data-a="${esc(a)}">+ 장소 등록</button></div></div>`;
+    ${RO() ? '' : `<div style="margin-top:18px"><button class="btn dark" data-act="visitadd" data-a="${esc(a)}">+ 장소 등록</button></div>`}</div>`;
 }
 
 /* ================= 화면: 기록하기 ================= */
 function newDraft(t, a) {
-  return t ? JSON.parse(JSON.stringify(Object.assign({ pendingVisits: [] }, t, { photos: (t.photos || []).map((p) => Object.assign({}, p)) }))) :
+  const d = t ? JSON.parse(JSON.stringify(Object.assign({ pendingVisits: [] }, t, { photos: (t.photos || []).map((p) => Object.assign({}, p)) }))) :
     { id: null, title: '', start: today(), end: today(), places: a ? [areaFromKeyFull(a)] : [], family: S.family.map((f) => f.id), memo: '', photos: [], pendingVisits: [] };
+  d.shareIn = t ? S.shares.filter((s) => s.scope === 'some' && (s.trips || []).includes(t.id)).map((s) => s.id) : [];
+  return d;
 }
 function areaFromKeyFull(a) { const r = areaFromKey(a); return r.k === 'w' ? Object.assign(r, { country: '', iso: '' }) : r; }
 function vEdit() {
@@ -341,6 +378,7 @@ function vEdit() {
     <section class="sec"><label class="f">여행지</label><div class="chips">${d.places.map((p, i) => `<span class="chip">${p.k === 'w' ? flag(p.iso) + ' ' : ''}${esc(areaLabel(p) || p.region)}<button type="button" class="ib" style="width:28px;height:28px" data-act="rmplace" data-i="${i}" aria-label="여행지 빼기">×</button></span>`).join('')}<button type="button" class="chip ghost" data-act="pick">+ 여행지 추가</button></div></section>
     <section class="sec"><label class="f">함께 간 가족</label>${S.family.length ? `<div class="chips">${S.family.map((f) => { const on = d.family.includes(f.id), a = age(f.birth, d.start); return `<button type="button" class="chip${on ? ' on' : ''}" data-act="fam" data-id="${esc(f.id)}" aria-pressed="${on}">${esc(f.name)}${a != null ? ' · ' + a + '살' : ''}</button>`; }).join('')}</div><p class="note">출발일 기준 나이가 자동으로 붙어요.</p>` : `<p class="note">설정에서 가족과 생일을 넣으면 여기서 고를 수 있어요.</p>`}</section>
     <section class="sec"><div style="display:flex;align-items:center"><label class="f" style="flex:1;margin:0">다녀온 장소 <span class="mut" style="font-weight:500">${linked.length}곳</span></label><button type="button" class="btn sm" data-act="visitadd" data-draft="1">+ 장소</button></div>${linked.map((p) => `<div class="row" style="border-bottom-width:1px"><span class="tag">${esc(p.type)}</span><span class="t"><b>${esc(p.name)}</b><small>${esc(areaLabel(p.area))}${p.rating ? ' · <span style="color:var(--c0)">' + starText(p.rating) + '</span>' : ''}</small></span></div>`).join('')}</section>
+    ${S.shares.some((s) => s.scope === 'some') ? `<section class="sec"><label class="f">공유 링크에 넣기</label><div class="chips">${S.shares.filter((s) => s.scope === 'some').map((s) => { const on = d.shareIn.includes(s.id); return `<button type="button" class="chip${on ? ' on' : ''}" data-act="dshare" data-id="${esc(s.id)}" aria-pressed="${on}">${esc(s.name)}</button>`; }).join('')}</div><p class="note">'전체 여행' 링크에는 고르지 않아도 자동으로 들어가요.</p></section>` : ''}
     <section class="sec"><label class="f" for="tm">기록</label><textarea id="tm" class="inp" data-bind="memo" placeholder="그날의 이야기, 맛집, 아이가 한 말…">${esc(d.memo)}</textarea></section>
     <div class="sec"><button type="button" class="btn dark" data-act="save">여행 저장하기</button></div></form>`;
 }
@@ -364,12 +402,18 @@ function pickHtml() {
 
 /* ================= 장소 시트 ================= */
 function placeSheet() {
-  const P = S.ov.place;
-  return `<button class="scrim" data-act="ovclose" aria-label="닫기"></button><section class="sheet" role="dialog" aria-label="장소 고치기"><div class="grab"></div>
-    <h2>장소 고치기</h2>
+  const P = S.ov.place, ck = (P.closed && P.closed.kind) || '';
+  return `<button class="scrim" data-act="ovclose" aria-label="닫기"></button><section class="sheet" role="dialog" aria-label="장소 정보 고치기"><div class="grab"></div>
+    <h2>장소 정보</h2>
     <label class="f" for="pn">장소 이름</label><input id="pn" class="inp" data-pbind="name" value="${esc(P.name)}" maxlength="60">
     <label class="f" style="margin-top:14px">유형</label><div class="chips">${TYPES.map((t) => `<button class="chip${P.type === t ? ' on' : ''}" data-act="ptype" data-t="${t}" aria-pressed="${P.type === t}">${t}</button>`).join('')}</div>
-    <div style="margin-top:18px"><button class="btn dark" data-act="psave">저장</button></div></section>`;
+    <label class="f" style="margin-top:14px">지역</label><div class="chips"><span class="chip on">${P.area && P.area.k === 'w' && P.area.iso ? flag(P.area.iso) + ' ' : ''}${esc(areaLabel(P.area) || (P.area && P.area.region) || '')}</span><button class="chip ghost" data-act="parea">지역 바꾸기</button></div>
+    <label class="f" for="pa" style="margin-top:14px">주소 <span class="mut" style="font-weight:500">· 안 적어도 돼요</span></label><input id="pa" class="inp" data-pbind="address" value="${esc(P.address || '')}" placeholder="예: 강원 강릉시 초당순두부길 77" maxlength="120">
+    <label class="f" style="margin-top:14px">지금 상태</label><div class="chips">${['영업 중'].concat(CLOSED).map((k) => { const on = k === '영업 중' ? !ck : ck === k; return `<button class="chip${on ? ' on' : ''}" data-act="pclosed" data-k="${k}" aria-pressed="${on}">${k}</button>`; }).join('')}</div>
+    ${ck ? `<label class="f" for="pcs" style="margin-top:12px">언제부터 <span class="mut" style="font-weight:500">· 모르면 비워 두세요</span></label><input id="pcs" type="month" class="inp" data-cbind="since" value="${esc(P.closed.since || '')}">
+      <label class="f" for="pcn" style="margin-top:12px">메모</label><input id="pcn" class="inp" data-cbind="note" value="${esc(P.closed.note || '')}" placeholder="${ck === '이전' ? '예: 길 건너 새 건물로 옮김' : '예: 2025년 봄에 문 닫음'}" maxlength="80">` : ''}
+    <p class="note">없어진 곳도 방문 기록, 별점, 사진은 그대로 남아요. 목록에서는 회색으로 맨 아래에 보여요.</p>
+    <div style="margin-top:14px"><button class="btn dark" data-act="psave">저장</button></div></section>`;
 }
 function starsHtml(n) {
   return `<div role="group" aria-label="별점" style="display:flex;gap:2px">${[1, 2, 3, 4, 5].map((i) => `<button type="button" class="ib" data-act="vstar" data-n="${i}" aria-label="별 ${i}개" aria-pressed="${n === i}" style="font-size:30px;color:${i <= n ? 'var(--c0)' : '#C9C5BB'}">${i <= n ? '★' : '☆'}</button>`).join('')}</div>`;
@@ -381,10 +425,11 @@ function visitSheet() {
   let head = '';
   if (o.editing || o.fixed) head = `<h2>${esc(chosen.name)} <span class="mut" style="font-size:14px;font-weight:500">${o.editing ? '방문 고치기' : '방문 기록'}</span></h2>`;
   else {
-    head = `<h2>장소 기록</h2>${o.choices.length ? `<label class="f">다시 간 곳이면 고르세요</label><div class="chips" style="margin-bottom:12px">${o.choices.map((p) => `<button class="chip${o.placeId === p.id ? ' on' : ''}" data-act="vchoose" data-id="${esc(p.id)}">${esc(p.name)}</button>`).join('')}<button class="chip ghost${!o.placeId ? ' on' : ''}" data-act="vchoose" data-id="">+ 새 장소</button></div>` : ''}
+    head = `<h2>장소 기록</h2>${o.choices.length ? `<label class="f">다시 간 곳이면 고르세요</label><div class="chips" style="margin-bottom:12px">${o.choices.map((p) => `<button class="chip${o.placeId === p.id ? ' on' : ''}" data-act="vchoose" data-id="${esc(p.id)}">${esc(p.name)}${p.closed && p.closed.kind ? ' (' + esc(p.closed.kind) + ')' : ''}</button>`).join('')}<button class="chip ghost${!o.placeId ? ' on' : ''}" data-act="vchoose" data-id="">+ 새 장소</button></div>` : ''}
     ${!o.placeId ? `<label class="f" for="pn">장소 이름</label><input id="pn" class="inp" data-npbind="name" value="${esc(np.name)}" maxlength="60">
       <label class="f" style="margin-top:14px">유형</label><div class="chips">${TYPES.map((t) => `<button class="chip${np.type === t ? ' on' : ''}" data-act="vtype" data-t="${t}" aria-pressed="${np.type === t}">${t}</button>`).join('')}</div>
-      ${o.areas.length > 1 ? `<label class="f" style="margin-top:14px">지역</label><div class="chips">${o.areas.map((a, i) => `<button class="chip${np.area && areaKey(a) === areaKey(np.area) ? ' on' : ''}" data-act="varea" data-i="${i}">${esc(areaLabel(a) || a.region)}</button>`).join('')}</div>` : ''}` : ''}`;
+      <label class="f" style="margin-top:14px">지역</label><div class="chips">${o.areas.map((a, i) => `<button class="chip${np.area && areaKey(a) === areaKey(np.area) && (a.country || '') === (np.area.country || '') ? ' on' : ''}" data-act="varea" data-i="${i}">${esc(areaLabel(a) || a.region)}</button>`).join('')}<button class="chip ghost" data-act="vareapick">+ 다른 지역</button></div>
+      <label class="f" for="pa2" style="margin-top:14px">주소 <span class="mut" style="font-weight:500">· 안 적어도 돼요</span></label><input id="pa2" class="inp" data-npbind="address" value="${esc(np.address || '')}" placeholder="예: 강원 강릉시 초당순두부길 77" maxlength="120">` : ''}`;
   }
   return `<button class="scrim" data-act="ovclose" aria-label="닫기"></button><section class="sheet" role="dialog" aria-label="장소 방문 기록"><div class="grab"></div>${head}
     <div style="display:grid;grid-template-columns:1fr;gap:4px;margin-top:14px"><label class="f" for="vd">방문한 날</label><input id="vd" type="date" class="inp" data-vbind="date" value="${esc(v.date)}"></div>
@@ -419,7 +464,81 @@ function vSettings() {
         <button class="btn" data-act="importopen">복사해 둔 글 내용 붙여넣기</button>
         <button class="btn" data-act="sample">예시 여행 넣기</button>
         <button class="btn" data-act="wipe" style="border-style:dashed">모든 기록 지우기</button></div></section>
+    ${loginSection()}
+    <section class="sec"><h2>공유 링크</h2>${S.store && S.store.canShare ? `<p class="note" style="margin:0 0 8px">할머니처럼 로그인 없이 볼 수 있는 보기 전용 링크를 만들어요. 가족용, 지인용처럼 여러 개 만들 수 있어요.</p><button class="btn" data-act="go" data-v="shares">공유 링크 관리${S.shares.length ? ' · ' + S.shares.length + '개' : ''}</button>` : '<p class="note" style="margin:0">공유 링크는 구글 드라이브에 저장할 때 쓸 수 있어요.</p>'}</section>
+    <section class="sec"><h2>보기</h2>${switchRow('bigtext', LS.get('ft.big') === '1', '글씨 크게', '화면 전체를 조금 크게 보여 줘요')}</section>
+    <section class="sec"><a class="btn" href="privacy.html" target="_blank" rel="noopener">개인정보처리방침</a></section>
     <section class="sec"><h2>지도 데이터</h2><p class="note" style="margin:0">국내: 2018년 행정구역 경계에 2023년 군위군 대구 편입 반영 · 해외: Natural Earth 국가 경계를 17개 권역으로 묶음</p></section></div>`;
+}
+function loginSection() {
+  if (!S.store || (S.store.kind !== 'drive' && S.store.kind !== 'local')) return '';
+  const auto = isAuto(), pin = hasPin(), drive = S.store.kind === 'drive';
+  const pinOk = drive ? auto : true;
+  return `<section class="sec"><h2>${drive ? '로그인 · 잠금' : '잠금'}</h2>
+    ${drive ? `<p style="margin:0 0 4px;font-size:14px;display:flex;align-items:center;gap:8px"><span style="flex:1">${S.store.connected ? '드라이브에 연결돼 있어요' : '드라이브에 연결돼 있지 않아요 (보기만 가능)'}</span>${S.store.connected ? '' : '<button class="btn sm dark" data-act="connect">연결</button>'}</p>
+    ${switchRow('autologin', auto, '자동 로그인', '앱을 열면 로그인 없이 바로 기록을 보여 줘요. 기록 사본과 미리보기 사진을 이 휴대폰에 보관해요.')}` : ''}
+    ${pinOk ? switchRow('pintoggle', pin, '앱 열 때 암호', pin ? '숫자 4자리 암호가 걸려 있어요.' : '숫자 4자리를 눌러야 앱이 열려요.') : ''}
+    ${pinOk && pin ? '<button class="btn sm" data-act="pinchange" style="margin-top:10px">암호 바꾸기</button>' : ''}
+    ${drive ? '<button class="btn" data-act="logout" style="margin-top:14px;border-style:dashed">이 휴대폰에서 로그아웃</button>' : ''}</section>`;
+}
+function vShares() {
+  const key = (window.APP_CONFIG || {}).googleApiKey;
+  return top('공유 링크') + `<div class="pad">
+    ${key ? '' : '<div class="card" style="border-style:dashed"><b>설정이 하나 남았어요</b><p class="note" style="margin:4px 0 0">구글 클라우드에서 API 키를 만들어 config.js의 googleApiKey에 넣어야 받는 사람이 링크를 열 수 있어요.</p></div>'}
+    <p class="note">링크를 아는 사람은 누구나 볼 수 있어요. 가족 단톡방처럼 믿을 수 있는 곳에만 보내세요. 가족 생일은 공유되지 않고, 여행 때 나이만 보여요.</p>
+    ${S.shares.map((s) => `<article class="card"><div style="display:flex;align-items:baseline;gap:8px"><b style="flex:1;font-size:17px">${esc(s.name)}</b><span class="mut" style="font-size:13px">${s.scope === 'all' ? '전체 여행' : '여행 ' + (s.trips || []).filter((id) => S.trips.some((t) => t.id === id)).length + '개'}</span></div>
+      <p class="note" style="margin:2px 0 10px">${s.memo ? '여행 메모 보임' : '여행 메모 숨김'} · ${s.notes ? '장소 별점·평 보임' : '장소 별점·평 숨김'}${s.fileId ? '' : ' · 아직 올리지 못했어요'}</p>
+      <div style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn sm dark" data-act="sharesend" data-id="${esc(s.id)}" ${s.fileId ? '' : 'disabled'}>링크 보내기</button><button class="btn sm" data-act="sharecopy" data-id="${esc(s.id)}" ${s.fileId ? '' : 'disabled'}>복사</button><button class="btn sm" data-act="shareedit" data-id="${esc(s.id)}">고치기</button><button class="btn sm" data-act="sharestop" data-id="${esc(s.id)}" style="border-style:dashed">공유 중지</button></div></article>`).join('') || '<div class="empty"><img src="img/empty.png" alt="">아직 만든 링크가 없어요</div>'}
+    <div style="margin-top:18px"><button class="btn dark" data-act="sharenew">+ 새 공유 링크</button></div></div>`;
+}
+function shareSheet() {
+  const s = S.ov.share;
+  return `<button class="scrim" data-act="ovclose" aria-label="닫기"></button><section class="sheet" role="dialog" aria-label="공유 링크"><div class="grab"></div>
+    <h2>${s.isNew ? '새 공유 링크' : '공유 링크 고치기'}</h2>
+    <label class="f" for="shn">링크 이름</label><input id="shn" class="inp" data-sbind="name" value="${esc(s.name)}" placeholder="예: 가족용, 친구들" maxlength="20">
+    <label class="f" style="margin-top:14px">보여 줄 여행</label><div class="chips"><button class="chip${s.scope === 'all' ? ' on' : ''}" data-act="shscope" data-k="all" aria-pressed="${s.scope === 'all'}">전체 여행</button><button class="chip${s.scope === 'some' ? ' on' : ''}" data-act="shscope" data-k="some" aria-pressed="${s.scope === 'some'}">고른 여행만</button></div>
+    ${s.scope === 'some' ? `<div style="margin-top:8px;max-height:250px;overflow:auto;border:1.5px solid var(--line);border-radius:12px;padding:0 10px">${S.trips.slice().sort(byRecent).map((t) => { const on = s.trips.includes(t.id); return `<button class="row" data-act="shtrip" data-id="${esc(t.id)}" aria-pressed="${on}" style="border-bottom:1px solid var(--line)"><span class="ck${on ? ' on' : ''}" aria-hidden="true">${on ? '✓' : ''}</span><span class="t"><b style="font-size:15px">${esc(t.title)}</b><small>${esc(range(t))}</small></span></button>`; }).join('') || '<p class="note">아직 여행이 없어요</p>'}</div>
+      <p class="note">${s.trips.length}개 골랐어요. 새 여행은 저장할 때 이 링크에 넣을지 고를 수 있어요.</p>` : '<p class="note">지금 있는 여행과 앞으로 기록할 여행이 모두 보여요.</p>'}
+    <div style="margin-top:8px">${switchRow('shmemo', s.memo, '여행 메모 보여 주기', '여행마다 적은 이야기')}${switchRow('shnotes', s.notes, '장소 별점·한 줄 평 보여 주기', '끄면 장소 이름, 주소, 사진만 보여요')}</div>
+    <div style="margin-top:16px"><button class="btn dark" data-act="sharesave">${s.isNew ? '링크 만들기' : '저장'}</button></div></section>`;
+}
+function connectHtml() {
+  const o = S.ov;
+  return `<button class="scrim" data-act="ovback" aria-label="닫기"></button><section class="sheet" role="dialog" aria-label="드라이브 연결"><div class="grab"></div><h2>드라이브에 연결할게요</h2>
+    <p class="mut" style="margin:0 0 16px">저장하거나 원본 사진을 받으려면 구글 드라이브 연결이 필요해요. 한 번 허락한 계정이면 창이 잠깐 떴다 닫혀요.</p>
+    <div style="display:flex;gap:8px"><button class="btn" data-act="ovback">취소</button><button class="btn dark" data-act="connect" ${o.busy ? 'disabled' : ''}>${o.busy ? '연결하는 중…' : '연결하기'}</button></div></section>`;
+}
+function keypad(act, del, disabled) {
+  return `<div class="pad4">${[1, 2, 3, 4, 5, 6, 7, 8, 9, '', 0, 'del'].map((k) => k === '' ? '<span></span>' : k === 'del' ? `<button data-act="${del}" aria-label="하나 지우기" ${disabled ? 'disabled' : ''}>⌫</button>` : `<button data-act="${act}" data-k="${k}" ${disabled ? 'disabled' : ''}>${k}</button>`).join('')}</div>`;
+}
+const dots = (n) => `<div class="dots" aria-hidden="true">${[0, 1, 2, 3].map((i) => `<i class="${i < n ? 'on' : ''}"></i>`).join('')}</div>`;
+function pinSetHtml() {
+  const o = S.ov;
+  return `<button class="scrim" data-act="ovclose" aria-label="닫기"></button><section class="sheet" role="dialog" aria-label="암호 정하기" style="text-align:center"><div class="grab"></div>
+    <h2>${o.step === 1 ? '새 암호 4자리를 눌러 주세요' : '한 번 더 눌러 주세요'}</h2><p class="mut" style="margin:0;min-height:22px;font-size:14px" role="status">${esc(o.msg || '')}</p>
+    <div style="display:flex;flex-direction:column;align-items:center">${dots(o.buf.length)}${keypad('psk', 'psdel', false)}</div>
+    <p class="note">암호를 잊으면 구글로 다시 로그인해서 새로 정할 수 있어요.</p></section>`;
+}
+let pinBuf = '';
+function pinFail() { try { return JSON.parse(LS.get('ft.pinFail')) || { n: 0, until: 0 }; } catch (e) { return { n: 0, until: 0 }; } }
+function lockHtml() {
+  if (S.forgot) {
+    return `<div class="lock" role="dialog" aria-label="암호를 잊었어요"><img src="img/icon-192.png" alt="" style="width:72px;height:72px;border-radius:18px;border:1.5px solid var(--line)"><h1 style="font-size:20px;margin:14px 0 6px">암호를 잊었나요?</h1>
+      <p class="mut" style="margin:0 0 20px;max-width:300px">이 휴대폰에서 로그아웃하고 구글로 다시 로그인하면 새 암호를 정할 수 있어요. 기록은 드라이브에 그대로 있어요.</p>
+      <div style="display:flex;gap:8px;width:100%;max-width:320px"><button class="btn" data-act="pinforgotno">돌아가기</button><button class="btn dark" data-act="pinforgotyes">로그아웃</button></div></div>`;
+  }
+  const f = pinFail(), wait = f.until > Date.now() ? Math.ceil((f.until - Date.now()) / 1000) : 0;
+  return `<div class="lock" role="dialog" aria-label="암호 입력"><img src="img/icon-192.png" alt="" style="width:72px;height:72px;border-radius:18px;border:1.5px solid var(--line)"><h1 style="font-size:20px;margin:14px 0 4px">암호를 눌러 주세요</h1>
+    <p class="mut" style="margin:0;min-height:22px;font-size:14px" role="status">${wait ? wait + '초 뒤에 다시 해 주세요' : esc(S.lockMsg || '')}</p>
+    ${dots(pinBuf.length)}${keypad('pinkey', 'pindel', !!wait)}
+    <button class="btn sm" data-act="pinforgot" style="border:none;margin-top:14px;text-decoration:underline">암호를 잊었어요</button></div>`;
+}
+async function pinHash(pin, salt) {
+  const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(salt + ':' + pin));
+  return [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, '0')).join('');
+}
+async function checkPin(pin) {
+  try { const p = JSON.parse(LS.get('ft.pin')); return (await pinHash(pin, p.salt)) === p.hash; } catch (e) { return false; }
 }
 function famSheet() {
   const f = S.ov.fam;
@@ -458,13 +577,23 @@ function vSignin() {
     <p class="mut" style="margin:0">다녀온 곳을 지도에 칠하고<br>사진과 이야기를 함께 남겨요</p>
     <img src="img/drive.png" alt="사진이 구글 드라이브로 저장되는 그림" style="width:280px;margin-top:18px">
     <div class="card" style="text-align:left;font-size:14px;line-height:1.6"><b>저장</b> · 기록과 사진 원본은 내 구글 드라이브의 '우리가족여행기록' 폴더에만 저장돼요.<br><b>권한</b> · 앱이 만든 파일만 볼 수 있어요. 드라이브의 다른 파일은 열지 않아요.</div>
-    <div style="margin-top:22px;display:flex;flex-direction:column;gap:10px"><button class="btn dark" data-act="signin" ${S.busy ? 'disabled' : ''}>${S.busy ? '연결하는 중…' : 'Google 계정으로 시작하기'}</button>
+    <div style="margin-top:14px;text-align:left">${switchRow('signauto', S.signAuto, '다음부터 자동 로그인', '앱을 열면 로그인 없이 바로 보여요. 설정에서 언제든 끌 수 있어요.')}</div>
+    <div style="margin-top:16px;display:flex;flex-direction:column;gap:10px"><button class="btn dark" data-act="signin" ${S.busy ? 'disabled' : ''}>${S.busy ? '연결하는 중…' : 'Google 계정으로 시작하기'}</button>
       <button class="btn" data-act="uselocal" ${S.busy ? 'disabled' : ''}>로그인 없이 이 휴대폰에만 저장하기</button></div>
-    <p class="note">구글 드라이브: 여러 기기에서 보이고 자동 백업돼요. 테스트 기간에는 7일마다 다시 허락을 물어요.<br>이 휴대폰에만: 다른 기기에서는 안 보이고, 백업은 설정에서 직접 해야 해요. 아이폰은 홈 화면에 추가해서 쓰세요.</p></div>`;
+    <p class="note">구글 드라이브: 여러 기기에서 보이고 자동 백업돼요.<br>이 휴대폰에만: 다른 기기에서는 안 보이고, 백업은 설정에서 직접 해야 해요. 아이폰은 홈 화면에 추가해서 쓰세요.</p></div>`;
 }
 
 /* ================= 그리기 ================= */
-const VIEWS = { signin: vSignin, home: vHome, kr: vKr, sido: vSido, world: vWorld, trip: vTrip, edit: vEdit, places: vPlaces, place: vPlace, saved: vSaved, settings: vSettings };
+const VIEWS = { signin: vSignin, home: vHome, kr: vKr, sido: vSido, world: vWorld, trip: vTrip, edit: vEdit, places: vPlaces, place: vPlace, saved: vSaved, settings: vSettings, shares: vShares };
+const $lock = document.createElement('div'); document.body.appendChild($lock);
+let lockTimer = null;
+function renderLock() {
+  $lock.innerHTML = S.locked ? lockHtml() : '';
+  $app.style.visibility = S.locked ? 'hidden' : '';
+  $app.setAttribute('aria-hidden', S.locked ? 'true' : 'false');
+  clearInterval(lockTimer);
+  if (S.locked && pinFail().until > Date.now()) lockTimer = setInterval(() => { renderLock(); }, 1000);
+}
 function render(nav) {
   const wb = document.getElementById('wbox');
   if (wb && !nav) S.wpos = [wb.scrollLeft, wb.scrollTop];
@@ -475,11 +604,12 @@ function render(nav) {
     else { nb.scrollLeft = 160 * S.z - nb.clientWidth / 2; }
   }
   renderOv();
+  renderLock();
   if (nav) window.scrollTo(0, 0);
 }
 function renderOv() {
   const o = S.ov;
-  $ov.innerHTML = S.menu ? drawerHtml() : !o ? '' : o.t === 'pick' ? pickHtml() : o.t === 'place' ? placeSheet() : o.t === 'visit' ? visitSheet() : o.t === 'fam' ? famSheet() :
+  $ov.innerHTML = S.locked ? '' : S.menu ? drawerHtml() : !o ? '' : o.t === 'share' ? shareSheet() : o.t === 'connect' ? connectHtml() : o.t === 'pinset' ? pinSetHtml() : o.t === 'pick' ? pickHtml() : o.t === 'place' ? placeSheet() : o.t === 'visit' ? visitSheet() : o.t === 'fam' ? famSheet() :
     o.t === 'confirm' ? confirmHtml() : o.t === 'lb' ? lbHtml() : o.t === 'progress' ? progressHtml() : o.t === 'import' ? importHtml() : '';
   document.body.style.overflow = $ov.innerHTML ? 'hidden' : '';
 }
@@ -522,6 +652,9 @@ async function saveDraft() {
     const base = S.trips.find((x) => x.id === d.id) || {};
     const t = { ...base, v: DATA_VERSION, id: d.id || nid(), title: d.title.trim(), start: d.start, end: d.end || d.start, places: d.places, family: d.family, memo: d.memo.trim(),
       photos: d.photos.map((p) => ({ id: p.id, thumb: p.thumb })), createdAt: d.createdAt || now, updatedAt: now };
+    if (S.shares.some((x) => x.scope === 'some')) {
+      S.shares = S.shares.map((x) => x.scope !== 'some' ? x : Object.assign({}, x, { trips: d.shareIn.includes(x.id) ? [...new Set((x.trips || []).concat(t.id))] : (x.trips || []).filter((y) => y !== t.id) }));
+    }
     await S.store.saveTrip(t);
     const i = S.trips.findIndex((x) => x.id === t.id); if (i >= 0) S.trips[i] = t; else S.trips.push(t);
     for (const x of d.pendingVisits || []) {
@@ -540,6 +673,58 @@ async function saveDraft() {
     toast(String(e && e.message || '').includes('권한') ? '사진을 올릴 권한이 없어요' : '저장하지 못했어요. 인터넷 연결을 확인해 주세요.');
   }
 }
+
+/* ================= 공유 링크 ================= */
+function buildShare(sh) {
+  const chosen = sh.scope === 'all' ? S.trips : S.trips.filter((t) => (sh.trips || []).includes(t.id));
+  const tids = new Set(chosen.map((t) => t.id)), famUsed = new Set();
+  const trips = chosen.map((t) => {
+    const famAges = {};
+    (t.family || []).forEach((id) => { famUsed.add(id); const f = S.family.find((x) => x.id === id); const a = f ? age(f.birth, t.start) : null; if (a != null) famAges[id] = a; });
+    return { id: t.id, v: t.v, title: t.title, start: t.start, end: t.end, places: t.places, family: t.family || [], famAges, memo: sh.memo ? (t.memo || '') : '', photos: (t.photos || []).map((p) => ({ id: p.id, thumb: p.thumb })) };
+  });
+  const places = S.places.map((p) => {
+    const vs = sh.scope === 'all' ? p.visits : p.visits.filter((v) => v.tripId && tids.has(v.tripId));
+    if (!vs.length && sh.scope !== 'all') return null;
+    const r = { id: p.id, v: p.v, name: p.name, type: p.type, area: p.area, address: p.address || '',
+      visits: vs.map((v) => ({ id: v.id, date: v.date, rating: sh.notes ? (v.rating || 0) : 0, memo: sh.notes ? (v.memo || '') : '', photos: (v.photos || []).map((x) => ({ id: x.id, thumb: x.thumb })), tripId: v.tripId && tids.has(v.tripId) ? v.tripId : null })) };
+    if (p.closed && p.closed.kind) r.closed = p.closed;
+    return r;
+  }).filter(Boolean);
+  const family = S.family.filter((f) => famUsed.has(f.id)).map((f) => ({ id: f.id, name: f.name }));
+  const photos = [];
+  trips.forEach((t) => t.photos.forEach((p) => photos.push(p.id, p.thumb)));
+  places.forEach((p) => p.visits.forEach((v) => v.photos.forEach((x) => photos.push(x.id, x.thumb))));
+  return { payload: { app: 'family-trip-share', v: DATA_VERSION, name: sh.name, updatedAt: new Date().toISOString(), trips, places, family }, photos: [...new Set(photos.filter(Boolean))] };
+}
+async function syncAllShares(list, progress) {
+  const entries = list.map((sh) => { const b = buildShare(sh); return { share: Object.assign({}, sh), payload: b.payload, photos: b.photos }; });
+  if (progress) { S.ov = { t: 'progress', msg: '공유 링크를 준비하는 중이에요', done: 0, total: 1 }; renderOv(); }
+  const out = await S.store.syncShares(entries, progress ? (d, t) => { if (S.ov && S.ov.t === 'progress') { S.ov.done = d; S.ov.total = t; renderOv(); } } : null);
+  S.shares = out.map((x) => Object.assign({}, x));
+}
+let shareTimer = null, shareRunning = false, shareAgain = false;
+function queueShareSync() {
+  if (!S.store || !S.store.canShare || !S.shares.length) return;
+  clearTimeout(shareTimer); shareTimer = setTimeout(runShareSync, 1500);
+}
+async function runShareSync() {
+  if (shareRunning) { shareAgain = true; return; }
+  if (!S.store.connected) return;
+  shareRunning = true;
+  try { await syncAllShares(S.shares, false); } catch (e) { console.error(e); toast('공유 링크를 새로 고치지 못했어요. 다음에 저장할 때 다시 해요.'); }
+  shareRunning = false;
+  if (shareAgain) { shareAgain = false; runShareSync(); }
+}
+function wrapStore(st) {
+  if (!st || !st.canShare) return st;
+  ['saveTrip', 'deleteTrip', 'savePlace', 'deletePlace', 'saveFamily'].forEach((k) => {
+    const f = st[k];
+    st[k] = (...a) => Promise.resolve(f.apply(st, a)).then((r) => { queueShareSync(); return r; });
+  });
+  return st;
+}
+const shareLink = (sh) => location.origin + location.pathname.replace(/index\.html$/, '') + '#s=' + sh.fileId;
 
 /* ================= 전체 백업 (사진 포함 zip) ================= */
 const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
@@ -730,7 +915,11 @@ const A = {
     renderOv();
   },
   lbstep: (el) => { S.ov.i = Math.max(0, Math.min(S.ov.list.length - 1, S.ov.i + +el.dataset.d)); renderOv(); },
-  ovclose: () => { if (S.ov && S.ov.res) S.ov.res(false); S.ov = null; renderOv(); },
+  ovclose: () => {
+    if (S.ov && S.ov.t === 'pick' && S.pick && S.pick.ret) { S.ov = S.pick.ret; S.pick = null; renderOv(); return; }
+    if (S.ov && S.ov.res) S.ov.res(false); S.ov = null; renderOv();
+  },
+  ovback: () => { S.ov = (S.ov && S.ov.prev) || null; renderOv(); },
   confirmok: () => { const r = S.ov.res; S.ov = null; renderOv(); r(true); },
   deltrip: async (el) => {
     if (!(await ask('이 여행을 지울까요?', '사진과 기록이 목록에서 사라져요. 연결된 장소는 남아요.', '지우기'))) return;
@@ -746,8 +935,8 @@ const A = {
   cover: (el) => { const i = +el.dataset.i; const [p] = S.draft.photos.splice(i, 1); S.draft.photos.unshift(p); render(); },
   rmplace: (el) => { S.draft.places.splice(+el.dataset.i, 1); render(); },
   fam: (el) => { const f = S.draft.family, id = el.dataset.id; const i = f.indexOf(id); if (i >= 0) f.splice(i, 1); else f.push(id); render(); },
-  pick: () => { S.pick = { tab: 'kr', sido: null, region: null }; S.ov = { t: 'pick' }; renderOv(); },
-  pktab: (el) => { S.pick = { tab: el.dataset.t, sido: null, region: null }; renderOv(); },
+  pick: () => { S.pick = { tab: 'kr', sido: null, region: null, target: 'draft' }; S.ov = { t: 'pick' }; renderOv(); },
+  pktab: (el) => { Object.assign(S.pick, { tab: el.dataset.t, sido: null, region: null }); renderOv(); },
   pkback: () => { S.pick.sido = null; S.pick.region = null; renderOv(); },
   pksido: (el) => { const c = el.dataset.k; if (isMetro(c) || !S.kr.sigun[c]) addArea({ k: 'kr', sido: c, sigun: null }); else { S.pick.sido = c; renderOv(); } },
   pksigun: (el) => addArea({ k: 'kr', sido: S.pick.sido, sigun: el.dataset.n }),
@@ -765,7 +954,7 @@ const A = {
     const keys = areas.map(areaKey);
     const choices = fixed ? [] : S.places.filter((p) => keys.includes(areaKey(p.area)));
     S.ov = { t: 'visit', areas, choices, placeId, fixed, draft, tripId, editing: false,
-      newPlace: { name: '', type: '식당', area: areas[0] || null }, visit: { id: nid(), date, rating: 0, memo: '', photos: [], newPhotos: [] } };
+      newPlace: { name: '', type: '식당', area: areas[0] || null, address: '' }, visit: { id: nid(), date, rating: 0, memo: '', photos: [], newPhotos: [] } };
     renderOv();
   },
   visitedit: (el) => {
@@ -794,11 +983,11 @@ const A = {
       const visit = { id: v.id, date: v.date, rating: v.rating || 0, memo: (v.memo || '').trim(), photos, tripId: o.tripId || null };
       if (S.store.preloadPhotos) await S.store.preloadPhotos(photos.map((x) => x.thumb));
       if (keepOv.draft) {
-        S.draft.pendingVisits = (S.draft.pendingVisits || []).concat({ placeId: keepOv.placeId, newPlace: keepOv.placeId ? null : { name: keepOv.newPlace.name.trim(), type: keepOv.newPlace.type, area: keepOv.newPlace.area }, visit });
+        S.draft.pendingVisits = (S.draft.pendingVisits || []).concat({ placeId: keepOv.placeId, newPlace: keepOv.placeId ? null : { name: keepOv.newPlace.name.trim(), type: keepOv.newPlace.type, area: keepOv.newPlace.area, address: (keepOv.newPlace.address || '').trim() }, visit });
       } else {
         let p = keepOv.placeId && S.places.find((x) => x.id === keepOv.placeId);
         if (p) p = Object.assign({}, p, { v: DATA_VERSION, visits: p.visits.some((x) => x.id === visit.id) ? p.visits.map((x) => (x.id === visit.id ? visit : x)) : p.visits.concat(visit) });
-        else p = { id: nid(), v: DATA_VERSION, name: keepOv.newPlace.name.trim(), type: keepOv.newPlace.type, area: keepOv.newPlace.area, visits: [visit], createdAt: new Date().toISOString() };
+        else p = { id: nid(), v: DATA_VERSION, name: keepOv.newPlace.name.trim(), type: keepOv.newPlace.type, area: keepOv.newPlace.area, address: (keepOv.newPlace.address || '').trim(), visits: [visit], createdAt: new Date().toISOString() };
         await S.store.savePlace(p);
         const i = S.places.findIndex((x) => x.id === p.id); if (i >= 0) S.places[i] = p; else S.places.push(p);
         toast('장소 방문을 저장했어요');
@@ -815,13 +1004,14 @@ const A = {
   },
   placeedit: (el) => {
     const p = S.places.find((x) => x.id === el.dataset.id); if (!p) return;
-    S.ov = { t: 'place', place: { id: p.id, name: p.name, type: p.type } }; renderOv();
+    S.ov = { t: 'place', place: { id: p.id, name: p.name, type: p.type, area: p.area, address: p.address || '', closed: p.closed && p.closed.kind ? Object.assign({}, p.closed) : null } }; renderOv();
   },
   ptype: (el) => { S.ov.place.type = el.dataset.t; renderOv(); },
   psave: async () => {
     const q = S.ov.place;
     if (!q.name.trim()) { toast('장소 이름을 적어 주세요'); return; }
-    const p = Object.assign({}, S.places.find((x) => x.id === q.id), { name: q.name.trim(), type: q.type, v: DATA_VERSION });
+    const p = Object.assign({}, S.places.find((x) => x.id === q.id), { name: q.name.trim(), type: q.type, area: q.area, address: (q.address || '').trim(), v: DATA_VERSION });
+    if (q.closed && q.closed.kind) p.closed = { kind: q.closed.kind, since: q.closed.since || '', note: (q.closed.note || '').trim() }; else delete p.closed;
     if (!(await persist(() => S.store.savePlace(p)))) return;
     S.places = S.places.map((x) => (x.id === p.id ? p : x)); S.ov = null; render();
   },
@@ -848,7 +1038,11 @@ const A = {
   },
   signin: async () => {
     if (S.busy) return; S.busy = true; render();
-    try { await S.store.signIn(); await loadData(); S.busy = false; home(); }
+    try {
+      await S.store.signIn();
+      LS.set('ft.auto', S.signAuto ? '1' : null); await S.store.setCache(S.signAuto);
+      await loadData(); S.busy = false; home();
+    }
     catch (e) { S.busy = false; render(); toast(String((e && e.message) || '로그인하지 못했어요')); }
   },
   importopen: () => { S.ov = { t: 'import' }; renderOv(); },
@@ -880,6 +1074,115 @@ const A = {
     location.reload();
   },
   backup: exportAll,
+  /* 장소 정보 */
+  pclosed: (el) => { const k = el.dataset.k; S.ov.place.closed = k === '영업 중' ? null : Object.assign({ since: '', note: '' }, S.ov.place.closed || {}, { kind: k }); renderOv(); },
+  parea: () => { const a = S.ov.place.area; S.pick = { tab: a && a.k === 'w' ? 'w' : 'kr', sido: null, region: null, target: 'place', ret: S.ov }; S.ov = { t: 'pick' }; renderOv(); },
+  vareapick: () => { const a = S.ov.newPlace.area; S.pick = { tab: a && a.k === 'w' ? 'w' : 'kr', sido: null, region: null, target: 'newplace', ret: S.ov }; S.ov = { t: 'pick' }; renderOv(); },
+  /* 드라이브 연결 */
+  connect: async () => {
+    const o = S.ov && S.ov.t === 'connect' ? S.ov : null;
+    if (S.busy) return; S.busy = true;
+    if (o) { o.busy = true; renderOv(); }
+    try {
+      await S.store.connect();
+      await loadData();
+      S.busy = false; toast('드라이브에 연결했어요');
+      if (o) { S.ov = o.prev || null; render(); if (o.act && A[o.act]) A[o.act]({ dataset: o.ds || {} }); } else render();
+    } catch (e) { S.busy = false; if (o) o.busy = false; render(); toast(String((e && e.message) || '연결하지 못했어요')); }
+  },
+  signauto: () => { S.signAuto = !S.signAuto; render(); },
+  autologin: async () => {
+    if (isAuto()) {
+      if (!(await ask('자동 로그인을 끌까요?', '이 휴대폰에 보관한 기록 사본과 앱 암호가 지워져요. 다음부터는 앱을 열 때마다 로그인해요.', '끄기'))) return;
+      LS.set('ft.auto', null); LS.set('ft.pin', null); LS.set('ft.pinFail', null); await S.store.setCache(false); render();
+    } else {
+      LS.set('ft.auto', '1'); await S.store.setCache(true); render();
+      toast('자동 로그인을 켰어요. 원하면 아래에서 암호를 걸 수 있어요.');
+      if (S.store.connected) S.store.keepThumbs(allThumbs());
+    }
+  },
+  pintoggle: async () => {
+    if (hasPin()) {
+      if (!(await ask('앱 암호를 끌까요?', '앱을 열 때 암호를 묻지 않아요.', '끄기'))) return;
+      LS.set('ft.pin', null); LS.set('ft.pinFail', null); render(); return;
+    }
+    S.ov = { t: 'pinset', step: 1, buf: '', first: '', msg: '' }; renderOv();
+  },
+  pinchange: () => { S.ov = { t: 'pinset', step: 1, buf: '', first: '', msg: '' }; renderOv(); },
+  psk: async (el) => {
+    const o = S.ov; if (o.buf.length >= 4) return;
+    o.buf += el.dataset.k; o.msg = ''; renderOv();
+    if (o.buf.length < 4) return;
+    if (o.step === 1) { o.first = o.buf; o.buf = ''; o.step = 2; setTimeout(renderOv, 150); return; }
+    if (o.buf !== o.first) { Object.assign(o, { step: 1, buf: '', first: '', msg: '두 번 누른 암호가 달라요. 처음부터 다시 눌러 주세요.' }); setTimeout(renderOv, 150); return; }
+    const salt = nid();
+    LS.set('ft.pin', JSON.stringify({ salt, hash: await pinHash(o.buf, salt) })); LS.set('ft.pinFail', null);
+    S.ov = null; render(); toast('앱 암호를 걸었어요');
+  },
+  psdel: () => { S.ov.buf = S.ov.buf.slice(0, -1); renderOv(); },
+  pinkey: async (el) => {
+    if (pinFail().until > Date.now() || pinBuf.length >= 4) return;
+    pinBuf += el.dataset.k; S.lockMsg = ''; renderLock();
+    if (pinBuf.length < 4) return;
+    const ok = await checkPin(pinBuf); pinBuf = '';
+    if (ok) { LS.set('ft.pinFail', null); S.locked = false; S.lockMsg = ''; render(); return; }
+    const f = pinFail(); f.n = (f.n || 0) + 1;
+    if (f.n >= 5) { f.until = Date.now() + 30000; f.n = 0; S.lockMsg = ''; } else S.lockMsg = '암호가 달라요 (' + f.n + '/5)';
+    LS.set('ft.pinFail', JSON.stringify(f)); setTimeout(renderLock, 120);
+  },
+  pindel: () => { pinBuf = pinBuf.slice(0, -1); renderLock(); },
+  pinforgot: () => { S.forgot = true; renderLock(); },
+  pinforgotno: () => { S.forgot = false; renderLock(); },
+  pinforgotyes: () => doLogout(),
+  logout: async () => {
+    if (!(await ask('이 휴대폰에서 로그아웃할까요?', '기록은 구글 드라이브에 그대로 있어요. 다시 로그인하면 돌아와요.', '로그아웃'))) return;
+    doLogout();
+  },
+  bigtext: () => { LS.set('ft.big', LS.get('ft.big') === '1' ? null : '1'); applyBig(); render(); },
+  /* 공유 링크 */
+  share: () => { if (S.store && S.store.canShare) go('shares'); else toast('공유 링크는 구글 드라이브에 저장할 때 쓸 수 있어요'); },
+  dshare: (el) => { const a = S.draft.shareIn, id = el.dataset.id, i = a.indexOf(id); if (i >= 0) a.splice(i, 1); else a.push(id); render(); },
+  sharenew: () => { S.ov = { t: 'share', share: { id: nid(), name: S.shares.length ? '' : '가족용', scope: 'all', trips: [], memo: true, notes: true, isNew: true } }; renderOv(); },
+  shareedit: (el) => { const s = S.shares.find((x) => x.id === el.dataset.id); if (!s) return; S.ov = { t: 'share', share: Object.assign({ trips: [] }, JSON.parse(JSON.stringify(s))) }; renderOv(); },
+  shscope: (el) => { S.ov.share.scope = el.dataset.k; renderOv(); },
+  shtrip: (el) => { const a = S.ov.share.trips, id = el.dataset.id, i = a.indexOf(id); if (i >= 0) a.splice(i, 1); else a.push(id); renderOv(); },
+  shmemo: () => { S.ov.share.memo = !S.ov.share.memo; renderOv(); },
+  shnotes: () => { S.ov.share.notes = !S.ov.share.notes; renderOv(); },
+  sharesave: async () => {
+    const sh = S.ov.share;
+    if (!sh.name.trim()) { toast('링크 이름을 적어 주세요'); return; }
+    if (sh.scope === 'some' && !sh.trips.length) { toast('보여 줄 여행을 하나 이상 골라 주세요'); return; }
+    if (S.busy) return; S.busy = true;
+    const isNew = sh.isNew, keep = S.ov;
+    const rec = { id: sh.id, name: sh.name.trim(), scope: sh.scope, trips: sh.scope === 'some' ? sh.trips.slice() : [], memo: !!sh.memo, notes: !!sh.notes, fileId: sh.fileId || null, createdAt: sh.createdAt || new Date().toISOString() };
+    const list = S.shares.some((x) => x.id === rec.id) ? S.shares.map((x) => (x.id === rec.id ? rec : x)) : S.shares.concat(rec);
+    try {
+      await syncAllShares(list, true);
+      S.busy = false; S.ov = null; render();
+      toast(isNew ? '링크를 만들었어요. \'링크 보내기\'로 보내세요.' : '공유 링크를 고쳤어요');
+    } catch (e) { console.error(e); S.busy = false; S.ov = keep; renderOv(); toast('링크를 만들지 못했어요. 인터넷 연결을 확인해 주세요.'); }
+  },
+  sharestop: async (el) => {
+    const sh = S.shares.find((x) => x.id === el.dataset.id); if (!sh) return;
+    if (!(await ask('\'' + sh.name + '\' 공유를 멈출까요?', '이 링크는 바로 열리지 않게 돼요. 다시 공유하려면 새 링크를 만들어야 해요.', '공유 중지'))) return;
+    if (S.busy) return; S.busy = true;
+    try {
+      await S.store.removeShareFile(sh.fileId);
+      await syncAllShares(S.shares.filter((x) => x.id !== sh.id), true);
+      toast('공유를 멈췄어요');
+    } catch (e) { console.error(e); toast('공유를 멈추지 못했어요. 다시 해 주세요.'); }
+    S.busy = false; S.ov = null; render();
+  },
+  sharecopy: async (el) => {
+    const sh = S.shares.find((x) => x.id === el.dataset.id); if (!sh || !sh.fileId) return;
+    try { await navigator.clipboard.writeText(shareLink(sh)); toast('링크를 복사했어요'); } catch (e) { toast('복사하지 못했어요'); }
+  },
+  sharesend: async (el) => {
+    const sh = S.shares.find((x) => x.id === el.dataset.id); if (!sh || !sh.fileId) return;
+    const url = shareLink(sh);
+    if (navigator.share) { try { await navigator.share({ title: '우리 가족 여행기록', text: '우리 가족 여행기록 (' + sh.name + ') 보기 전용 링크예요.', url }); return; } catch (e) { if (e && e.name === 'AbortError') return; } }
+    try { await navigator.clipboard.writeText(url); toast('링크를 복사했어요. 카톡에 붙여넣어 보내세요.'); } catch (e) { toast('복사하지 못했어요'); }
+  },
   /* 설정 */
   sample: addSample,
   copyjson: async () => {
@@ -898,19 +1201,47 @@ const A = {
     S.busy = false; render();
   }
 };
+function allThumbs() {
+  return S.trips.flatMap((t) => (t.photos || []).map((p) => p.thumb)).concat(S.places.flatMap((p) => p.visits.flatMap((v) => (v.photos || []).map((x) => x.thumb)))).filter(Boolean);
+}
+async function doLogout() {
+  LS.set('ft.auto', null); LS.set('ft.pin', null); LS.set('ft.pinFail', null);
+  try { if (S.store && S.store.setCache) await S.store.setCache(false); } catch (e) { /* 무시 */ }
+  location.reload();
+}
 function addArea(a) {
+  const P = S.pick || {};
+  if (P.target === 'place') { S.ov = P.ret; S.ov.place.area = a; S.pick = null; renderOv(); return; }
+  if (P.target === 'newplace') {
+    S.ov = P.ret; S.pick = null;
+    if (!S.ov.areas.some((x) => areaKey(x) === areaKey(a) && (x.country || '') === (a.country || ''))) S.ov.areas = S.ov.areas.concat(a);
+    S.ov.newPlace.area = a; renderOv(); return;
+  }
   const d = S.draft;
   if (!d.places.some((p) => areaKey(p) === areaKey(a) && (p.country || '') === (a.country || ''))) d.places.push(a);
   S.ov = null; render();
 }
 
+const NEEDS_DRIVE = new Set(['save', 'deltrip', 'vsave', 'vdel', 'psave', 'pdel', 'famsave', 'famdel', 'sample', 'importrun', 'wipe', 'backup', 'sharesave', 'sharestop', 'autologin']);
+const VIEW_OK = new Set(['back', 'home', 'go', 'trip', 'sido', 'places', 'place', 'selkr', 'selsg', 'selw', 'menu', 'menuclose', 'zoom', 'filter', 'mapof', 'lb', 'lbstep', 'ovclose', 'bigtext']);
+const LOCK_OK = new Set(['pinkey', 'pindel', 'pinforgot', 'pinforgotno', 'pinforgotyes']);
 document.addEventListener('click', (e) => {
   const el = e.target.closest('[data-act]');
   if (!el) return;
-  const f = A[el.dataset.act];
+  const act = el.dataset.act, f = A[act];
   if (!f) return;
   e.preventDefault();
+  if (S.locked && !LOCK_OK.has(act)) return;
+  if (S.viewer && !VIEW_OK.has(act)) return;
+  if (NEEDS_DRIVE.has(act) && needConnect() && !(act === 'autologin' && isAuto())) {
+    S.ov = { t: 'connect', act, ds: Object.assign({}, el.dataset), prev: S.ov }; renderOv(); return;
+  }
   f(el);
+});
+let hiddenAt = 0;
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { hiddenAt = Date.now(); return; }
+  if (hiddenAt && Date.now() - hiddenAt > 60000 && !S.locked && canLock()) { S.locked = true; pinBuf = ''; S.forgot = false; render(); }
 });
 document.addEventListener('input', (e) => {
   const el = e.target;
@@ -922,10 +1253,16 @@ document.addEventListener('input', (e) => {
   if (el.dataset.vbind && S.ov && S.ov.visit) S.ov.visit[el.dataset.vbind] = el.value;
   if (el.dataset.npbind && S.ov && S.ov.newPlace) S.ov.newPlace[el.dataset.npbind] = el.value;
   if (el.dataset.fbind && S.ov && S.ov.fam) S.ov.fam[el.dataset.fbind] = el.value;
+  if (el.dataset.cbind && S.ov && S.ov.place && S.ov.place.closed) S.ov.place.closed[el.dataset.cbind] = el.value;
+  if (el.dataset.sbind && S.ov && S.ov.share) S.ov.share[el.dataset.sbind] = el.value;
 });
 document.addEventListener('change', async (e) => {
   const el = e.target;
-  if (el.id === 'restoreIn' && el.files[0]) { const f = el.files[0]; el.value = ''; restoreAll(f); return; }
+  if (el.id === 'restoreIn' && el.files[0]) {
+    const f = el.files[0]; el.value = '';
+    if (needConnect()) { S.ov = { t: 'connect', prev: null }; renderOv(); toast('먼저 드라이브에 연결한 뒤 다시 골라 주세요'); return; }
+    restoreAll(f); return;
+  }
   if ((el.dataset.bind === 'start' || el.dataset.bind === 'end') && S.draft && S.view.name === 'edit') { render(); return; }
   if (el.id === 'visitFile' && S.ov && S.ov.visit) {
     const v = S.ov.visit; let room = VISIT_PHOTOS - v.photos.length - v.newPhotos.length, cut = 0;
@@ -956,19 +1293,38 @@ async function loadData() {
   try {
     const d = await S.store.load();
     const m = migrateAll(d.trips || [], d.places || []);
-    S.trips = m.trips; S.places = m.places; S.family = d.family || [];
+    S.trips = m.trips; S.places = m.places; S.family = d.family || []; S.shares = d.shares || [];
     if (S.trips.concat(S.places).some((r) => r.v > DATA_VERSION)) toast('새 버전 앱으로 저장된 기록이 있어요. 새로고침해 주세요.');
-    if (S.store.preloadPhotos) await S.store.preloadPhotos(S.trips.flatMap((t) => (t.photos || []).map((p) => p.thumb)).concat(S.places.flatMap((p) => p.visits.flatMap((v) => (v.photos || []).map((x) => x.thumb)))));
+    if (S.store.preloadPhotos) await S.store.preloadPhotos(allThumbs(), S.store.kind === 'drive' && isAuto());
   } catch (e) { console.error(e); toast('기록을 불러오지 못했어요'); }
+}
+async function openViewer(fileId) {
+  const st = window.openShare ? window.openShare(fileId) : null;
+  const fail = (msg) => { $app.innerHTML = `<div class="pad" style="text-align:center;padding-top:80px"><img src="img/empty.png" alt="" style="width:160px"><h1 style="font-size:22px;margin:10px 0 6px">링크를 열 수 없어요</h1><p class="mut" style="margin:0">${msg}</p></div>`; };
+  if (!st) { fail('주소가 잘못됐거나 아직 준비되지 않은 링크예요.'); return; }
+  try {
+    const d = await st.load();
+    const m = migrateAll(d.trips, d.places);
+    S.store = st; S.trips = m.trips; S.places = m.places; S.family = d.family; S.viewer = d.meta || { name: '' };
+  } catch (e) { console.error(e); fail(e && e.status === 404 ? '공유가 멈췄거나 주소가 바뀌었어요.<br>보내 준 가족에게 새 링크를 받아 주세요.' : '인터넷 연결을 확인하고 다시 열어 주세요.'); return; }
+  render(true);
 }
 (async function start() {
   try {
     const [k, w] = await Promise.all([fetch('data/korea.json').then((r) => r.json()), fetch('data/world.json').then((r) => r.json())]);
     S.kr = k; S.world = w;
   } catch (e) { $app.innerHTML = '<p class="empty">지도 데이터를 불러오지 못했어요. 새로고침해 주세요.</p>'; return; }
-  S.store = await window.openStore();
-  if (S.store && S.store.needsSignIn) { S.view = { name: 'signin' }; render(true); return; }
+  applyBig();
+  const sm = /[#&]s=([A-Za-z0-9_-]+)/.exec(location.hash);
+  if (sm) return openViewer(sm[1]);
+  S.store = wrapStore(await window.openStore());
+  if (S.store && S.store.preload) S.store.preload();
+  if (S.store && S.store.needsSignIn) {
+    if (isAuto() && (await S.store.useCache())) { await loadData(); S.locked = canLock(); render(true); return; }
+    S.view = { name: 'signin' }; render(true); return;
+  }
   await loadData();
+  S.locked = canLock();
   render(true);
 })();
 }

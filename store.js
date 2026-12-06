@@ -254,7 +254,7 @@
       saveFamily: (f) => { data.family = JSON.parse(JSON.stringify(f)); return flush(); },
       async putPhoto(blob, name) {
         const id = await upload({ name: name || blob.name || 'photo.jpg', parents: [ids.photos] }, blob);
-        if (/^thumb_/.test(name || '')) { urls[id] = URL.createObjectURL(blob); if (cacheOn) cache.putImg(id, blob); }
+        if (/^(thumb|prev)_/.test(name || '')) { urls[id] = URL.createObjectURL(blob); if (cacheOn) cache.putImg(id, blob); }
         return id;
       },
       photoUrl: (id) => urls[id] || '',

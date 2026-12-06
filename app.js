@@ -4,7 +4,8 @@ const $app = document.getElementById('app');
 const $ov = document.createElement('div'); document.body.appendChild($ov);
 const S = { store: null, trips: [], places: [], family: [], view: { name: 'home' }, stack: [], kr: null, world: null,
   sel: { kr: null, sido: {}, world: null }, z: 1.35, wpos: null, menu: false, ov: null, draft: null, pick: null, filter: '전체', busy: false,
-  shares: [], viewer: null, locked: false, lockMsg: '', forgot: false, signAuto: true };
+  shares: [], viewer: null, locked: false, lockMsg: '', forgot: false, signAuto: true,
+  who: [], whoOpen: false, famReorder: null };
 /* 데이터 형식 버전. 저장 형식을 바꿀 때만 올리고, 아래 migrate에 옛 형식 → 새 형식 변환을 한 단계씩 더한다.
    앱 화면을 고치는 일반 업데이트에서는 그대로 둔다. */
 const DATA_VERSION = 2;
@@ -89,7 +90,32 @@ function areaLabel(p) {
   return (p.country || p.region);
 }
 function areaKey(p) { return p.k === 'kr' ? 'kr|' + p.sido + '|' + (p.sigun || '') : 'w|' + p.region + '|'; }
-function tripsIn(test) { return S.trips.filter((t) => (t.places || []).some(test)).sort(byRecent); }
+/* 함께 간 사람으로 거르기: 고른 사람이 모두 함께 간 여행만 */
+function T() { return S.who.length ? S.trips.filter((t) => S.who.every((id) => (t.family || []).includes(id))) : S.trips; }
+function PL() {
+  if (!S.who.length) return S.places;
+  const ids = new Set(T().map((t) => t.id));
+  return S.places.filter((p) => p.visits.some((v) => v.tripId && ids.has(v.tripId)));
+}
+function tripsIn(test) { return T().filter((t) => (t.places || []).some(test)).sort(byRecent); }
+const josa = (w, a, b) => { const c = (w || '').charCodeAt(w.length - 1) - 0xAC00; return w + (c >= 0 && c <= 11171 && c % 28 ? b : a); };
+const famOf = (t) => S.family.filter((f) => (t.family || []).includes(f.id));
+const ageAt = (f, t) => (t.famAges ? t.famAges[f.id] : age(f.birth, t.start));
+/* 큰 사진: 고화질 미리보기(prev)가 있으면 그것, 아직 못 불러왔으면 작은 사진을 먼저 보여 주고 나중에 바꾼다 */
+function bigImg(p, attrs) {
+  if (!p) return '';
+  const u = (p.prev && photoUrl(p.prev)) || photoUrl(p.thumb) || photoUrl(p.id);
+  return `<img src="${esc(u)}"${p.prev && !photoUrl(p.prev) ? ` data-pid="${esc(p.prev)}"` : ''} ${attrs || ''}>`;
+}
+const keepPrev = () => !!(S.store && S.store.kind === 'drive' && isAuto());
+async function hydrate() {
+  if (!S.store || !S.store.preloadPhotos) return;
+  const els = [...document.querySelectorAll('img[data-pid]')];
+  const ids = [...new Set(els.map((e) => e.dataset.pid))].filter((id) => !photoUrl(id));
+  if (!ids.length) return;
+  await S.store.preloadPhotos(ids, keepPrev());
+  els.forEach((e) => { const u = photoUrl(e.dataset.pid); if (u && e.isConnected) { e.src = u; e.removeAttribute('data-pid'); } });
+}
 function toast(msg) {
   const d = document.createElement('div'); d.className = 'toast'; d.setAttribute('role', 'status'); d.textContent = msg;
   document.body.appendChild(d); setTimeout(() => d.remove(), 2600);
@@ -138,8 +164,9 @@ function tripRow(t) {
 /* ================= 화면: 홈 ================= */
 function vHome() {
   const krSet = new Set(), wSet = new Set();
-  S.trips.forEach((t) => (t.places || []).forEach((p) => (p.k === 'kr' ? krSet.add(p.sido) : wSet.add(p.region))));
-  const recent = S.trips.slice().sort(byRecent).slice(0, 3);
+  const TT = T();
+  TT.forEach((t) => (t.places || []).forEach((p) => (p.k === 'kr' ? krSet.add(p.sido) : wSet.add(p.region))));
+  const recent = TT.slice().sort(byRecent).slice(0, 3);
   const big = LS.get('ft.big') === '1';
   const corner = RO() ? `<button class="ib" data-act="bigtext" aria-pressed="${big}" style="position:absolute;right:10px;top:12px;z-index:2;width:auto;padding:0 12px;border:1.5px solid var(--ink);font-weight:700;font-size:14px">${big ? '글씨 보통' : '글씨 크게'}</button>`
     : `<a class="ib" href="#" data-act="go" data-v="settings" aria-label="설정 · 가족" style="position:absolute;right:12px;top:12px;z-index:2">${ico.gear}</a>`;
@@ -148,16 +175,18 @@ function vHome() {
     <img src="img/mountain.png" alt="" style="width:86px">
     <h1 style="margin:4px 0 0;font-size:32px;line-height:1.15;letter-spacing:-.5px">우리 가족<br>여행기록</h1>
     ${RO() ? `<span class="viewtag">보기 전용${S.viewer.name ? ' · ' + esc(S.viewer.name) : ''}</span>` : ''}
-    <div class="stat" style="margin-top:8px"><span>여행 <b>${S.trips.length}</b></span><span>시·도 <b>${krSet.size}</b>/17</span><span>해외 권역 <b>${wSet.size}</b>/17</span></div>
+    <div class="stat" style="margin-top:8px"><span>여행 <b>${TT.length}</b></span><span>시·도 <b>${krSet.size}</b>/17</span><span>해외 권역 <b>${wSet.size}</b>/17</span></div>
     <img src="img/hero.jpg" alt="지도를 함께 보며 웃는 가족 그림" style="width:240px;height:240px;margin-top:4px;-webkit-mask-image:radial-gradient(circle,#000 60%,transparent 72%);mask-image:radial-gradient(circle,#000 60%,transparent 72%)">
   </div>
-  <nav class="pad" style="display:flex;flex-direction:column;gap:12px" aria-label="메뉴">
+  ${whoBar()}
+  ${onThisDayHtml()}
+  <nav class="pad" style="display:flex;flex-direction:column;gap:12px;margin-top:14px" aria-label="메뉴">
     <button class="menu" data-act="go" data-v="kr">${ico.kr}<span>국내 여행</span>${ico.chev}</button>
     <button class="menu" data-act="go" data-v="world">${ico.globe}<span>해외 여행</span>${ico.chev}</button>
     ${RO() ? '' : `<button class="menu" data-act="new">${ico.pen}<span>여행 기록하기</span>${ico.chev}</button>`}
   </nav>
   ${connectBar()}
-  <section class="pad sec">${S.trips.length ? `<h2>최근 여행</h2>${recent.map(tripRow).join('')}` :
+  <section class="pad sec">${S.trips.length ? `<h2>최근 여행${S.who.length ? ' <span class="mut" style="font-size:13px;font-weight:500">· 고른 사람과 함께</span>' : ''}</h2>${recent.map(tripRow).join('') || '<p class="note">고른 사람이 모두 함께 간 여행이 없어요.</p>'}${TT.some((t) => (t.photos || []).length) ? '<button class="btn" data-act="sspick" style="margin-top:14px">▶ 사진 슬라이드쇼</button>' : ''}` :
     RO() ? '<div class="empty"><img src="img/empty.png" alt="">아직 공유된 여행이 없어요</div>' : `<div class="card" style="text-align:center"><img src="img/empty.png" alt="" style="width:150px"><p style="margin:6px 0 12px">아직 기록한 여행이 없어요.</p>
       <button class="btn" data-act="sample">예시 여행으로 둘러보기</button><p class="note">예시는 설정에서 한 번에 지울 수 있어요.</p></div>`}</section>
   ${backupNag()}
@@ -165,6 +194,35 @@ function vHome() {
   <img src="img/ground.png" alt="" style="display:block;width:100%;margin-top:10px">`;
 }
 
+function whoBar() {
+  if (!S.family.length) return '';
+  const names = S.family.filter((f) => S.who.includes(f.id)).map((f) => f.name);
+  const head = S.who.length
+    ? `<div class="whoband"><span style="flex:1"><b>${esc(josa(names.join('·'), '와', '과'))}</b> 함께 · 여행 ${T().length}개</span><button class="chip" data-act="whoopen" aria-expanded="${S.whoOpen}">바꾸기</button><button class="chip on" data-act="whoclear">전체 보기</button></div>`
+    : `<button class="chip ghost" data-act="whoopen" aria-expanded="${S.whoOpen}">함께 간 사람으로 보기 ${S.whoOpen ? '▴' : '▾'}</button>`;
+  const chips = S.whoOpen ? `<div class="chips" style="margin-top:8px">${S.family.map((f) => { const on = S.who.includes(f.id); return `<button class="chip${on ? ' on' : ''}" data-act="whotoggle" data-id="${esc(f.id)}" aria-pressed="${on}">${esc(f.name)}</button>`; }).join('')}</div><p class="note">여러 명을 고르면 모두 함께 간 여행만 보여요. 지도 색칠도 그 여행들 기준으로 바뀌어요.</p>` : '';
+  return `<div class="pad" style="margin-top:12px">${head}${chips}</div>`;
+}
+function onThisDay() {
+  const td = today(), md = td.slice(5), y = +td.slice(0, 4), out = [];
+  S.trips.forEach((t) => {
+    if (!t.start) return;
+    for (let d = Date.parse(t.start), e = Date.parse(t.end || t.start); d <= e; d += 864e5) {
+      const iso = new Date(d).toISOString().slice(0, 10);
+      if (iso.slice(5) === md && +iso.slice(0, 4) < y) { out.push({ t, n: y - +iso.slice(0, 4) }); break; }
+    }
+  });
+  return out.sort((a, b) => a.n - b.n);
+}
+function onThisDayHtml() {
+  const hits = onThisDay();
+  if (!hits.length) return '';
+  return `<div class="pad" style="margin-top:14px"><div class="otd">${hits.map(({ t, n }) => {
+    const ages = famOf(t).map((f) => { const a = ageAt(f, t); return a != null ? f.name + ' ' + a + '살' : ''; }).filter(Boolean).slice(0, 3).join(' · ');
+    const c = (t.photos || [])[0];
+    return `<button class="card" data-act="trip" data-id="${esc(t.id)}">${c ? bigImg(c, 'alt=""') : '<span class="otdi" aria-hidden="true"></span>'}<span style="flex:1;min-width:0"><small style="color:var(--c0);font-weight:700">${n}년 전 오늘</small><b style="display:block;font-size:16px;line-height:1.3">${esc(t.title)}</b><small class="mut">${esc(ages || range(t))}</small></span></button>`;
+  }).join('')}</div></div>`;
+}
 function connectBar() {
   if (!needConnect() || S.view.name === 'signin') return '';
   return `<div class="pad"><div class="card" style="display:flex;align-items:center;gap:10px;padding:10px 14px"><span style="flex:1;font-size:13px;line-height:1.5">휴대폰에 보관한 기록을 보여 주고 있어요. 새로 저장하려면 드라이브에 연결해요.</span><button class="btn sm dark" data-act="connect">연결</button></div></div>`;
@@ -180,7 +238,7 @@ function backupNag() {
 /* ================= 지도 공통 ================= */
 function krStats() {
   const sido = {}, sigun = {};
-  S.trips.forEach((t) => (t.places || []).forEach((p) => {
+  T().forEach((t) => (t.places || []).forEach((p) => {
     if (p.k !== 'kr') return;
     const e = tripEnd(t);
     const a = sido[p.sido] || (sido[p.sido] = { n: 0, last: '' }); a.n++; if (e > a.last) a.last = e;
@@ -201,7 +259,7 @@ function vKr() {
   let card = '<p class="note">지도에서 도를 누르세요. 특별·광역시는 이름표를 누르면 돼요.</p>';
   if (s) {
     const ts = tripsIn((p) => p.k === 'kr' && p.sido === sel);
-    const pl = S.places.filter((p) => p.area && p.area.k === 'kr' && p.area.sido === sel).length;
+    const pl = PL().filter((p) => p.area && p.area.k === 'kr' && p.area.sido === sel).length;
     card = `<div class="card"><div style="display:flex;align-items:baseline;gap:8px"><h2 style="margin:0;flex:1">${esc(s.name)}</h2><span class="mut" style="font-size:13px">여행 ${ts.length}번</span></div>
       ${ts.slice(0, 3).map(tripRow).join('') || '<p class="note">아직 이곳 여행 기록이 없어요.</p>'}
       <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
@@ -210,7 +268,7 @@ function vKr() {
         ${RO() ? '' : `<button class="btn sm" data-act="new" data-a="${esc('kr|' + sel + '|')}">+ 기록</button>`}
       </div></div>`;
   }
-  return top('국내 여행', '', `<span style="width:44px;font-size:12px;font-weight:700;text-align:center">${visited}/17</span>`) +
+  return top('국내 여행', '', `<span style="width:44px;font-size:12px;font-weight:700;text-align:center">${visited}/17</span>`) + whoBar() +
     `<div class="pad"><div class="mapbox" style="max-width:${K.w}px">
       <svg viewBox="0 0 ${K.w} ${K.h}" role="img" aria-label="대한민국 시·도 지도">${paths}<path d="${K.borders}" fill="none" stroke="#2A2A2A" stroke-width="1.1" stroke-linejoin="round" pointer-events="none"/>${outline}</svg>
       <img src="img/lighthouse.png" alt="" style="position:absolute;right:0;bottom:4px;width:62px;pointer-events:none">
@@ -231,19 +289,19 @@ function vSido() {
   if (si) {
     const ts = tripsIn((p) => p.k === 'kr' && p.sido === code && p.sigun === si.name);
     const a = 'kr|' + code + '|' + si.name;
-    const pl = S.places.filter((p) => p.area && areaKey(p.area) === a).length;
+    const pl = PL().filter((p) => p.area && areaKey(p.area) === a).length;
     card = `<div class="card"><div style="display:flex;align-items:baseline;gap:8px"><h2 style="margin:0;flex:1">${esc(si.name)}</h2><span class="mut" style="font-size:13px">여행 ${ts.length}번</span></div>
       ${ts.map(tripRow).join('') || '<p class="note">아직 이곳 여행 기록이 없어요.</p>'}
       <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap"><button class="btn sm dark" data-act="places" data-a="${esc(a)}">장소 모아보기 · ${pl}곳</button>${RO() ? '' : `<button class="btn sm" data-act="new" data-a="${esc(a)}">+ 기록</button>`}</div></div>`;
   }
-  return top(G.name, '국내 여행', `<span style="width:44px;font-size:12px;font-weight:700;text-align:center">${visited}/${G.items.length}</span>`) +
+  return top(G.name, '국내 여행', `<span style="width:44px;font-size:12px;font-weight:700;text-align:center">${visited}/${G.items.length}</span>`) + whoBar() +
     `<div class="pad"><div class="mapbox" style="max-width:${G.w}px"><svg viewBox="0 0 ${G.w} ${G.h}" role="img" aria-label="${esc(G.name)} 시·군 지도">${paths}<path d="${G.borders}" fill="none" stroke="#2A2A2A" stroke-width="1" stroke-linejoin="round" pointer-events="none"/>${outline}${labels}</svg></div>${legend(false)}${card}</div>`;
 }
 
 /* ================= 화면: 해외 ================= */
 function worldStats() {
   const r = {};
-  S.trips.forEach((t) => (t.places || []).forEach((p) => { if (p.k !== 'w') return; const a = r[p.region] || (r[p.region] = { n: 0, last: '' }); a.n++; if (tripEnd(t) > a.last) a.last = tripEnd(t); }));
+  T().forEach((t) => (t.places || []).forEach((p) => { if (p.k !== 'w') return; const a = r[p.region] || (r[p.region] = { n: 0, last: '' }); a.n++; if (tripEnd(t) > a.last) a.last = tripEnd(t); }));
   const ranked = Object.keys(r).sort((a, b) => r[b].last.localeCompare(r[a].last));
   return { r, color: (name) => { const i = ranked.indexOf(name); return i < 0 ? PAPER : PAL[Math.min(i, 3)]; } };
 }
@@ -259,13 +317,13 @@ function vWorld() {
   if (sel) {
     const ts = tripsIn((p) => p.k === 'w' && p.region === sel);
     const a = 'w|' + sel + '|';
-    const pl = S.places.filter((p) => p.area && areaKey(p.area) === a).length;
+    const pl = PL().filter((p) => p.area && areaKey(p.area) === a).length;
     card = `<div class="card"><div style="display:flex;align-items:baseline;gap:8px"><h2 style="margin:0;flex:1">${esc(sel)}</h2><span class="mut" style="font-size:13px">여행 ${ts.length}번</span></div>
       ${ts.map(tripRow).join('') || '<div class="empty"><img src="img/empty.png" alt="">아직 안 가 본 곳이에요</div>'}
       <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap"><button class="btn sm dark" data-act="places" data-a="${esc(a)}">장소 모아보기 · ${pl}곳</button>${RO() ? '' : `<button class="btn sm" data-act="new" data-a="${esc(a)}">+ 기록</button>`}</div></div>`;
   }
   const right = `<button class="ib" data-act="menu" aria-label="권역 목록으로 고르기">${ico.list}</button>`;
-  return top('해외 여행', Object.keys(ws.r).length + ' / 17 권역', right) +
+  return top('해외 여행', Object.keys(ws.r).length + ' / 17 권역', right) + whoBar() +
     `<div class="pad"><div style="position:relative"><div class="wbox" id="wbox"><svg id="wsvg" viewBox="0 0 ${W.w} ${W.h}" style="width:${Math.round(W.w * z * 1.05)}px;height:auto;display:block" role="img" aria-label="세계 권역 지도">${paths}<path d="${W.borders}" fill="none" stroke="#2A2A2A" stroke-width="0.7" stroke-linejoin="round" pointer-events="none"/>${outline}${marks}</svg></div>
       <div class="zoom"><button data-act="zoom" data-f="1.35" aria-label="확대">+</button><button data-act="zoom" data-f="0.74" aria-label="축소">−</button></div></div>
       ${legend(true)}${card}</div>`;
@@ -285,18 +343,18 @@ function vTrip() {
   const t = S.trips.find((x) => x.id === S.view.id);
   if (!t) return top('여행') + '<p class="empty">여행을 찾을 수 없어요.</p>';
   const cover = (t.photos || [])[0];
-  const fam = (t.family || []).map((id) => S.family.find((f) => f.id === id)).filter(Boolean);
+  const fam = famOf(t);
   const pl = S.places.flatMap((p) => p.visits.filter((v) => v.tripId === t.id).map((v) => ({ p, v })));
   const right = RO() ? '' : `<button class="ib" data-act="share" aria-label="공유 링크">${ico.share}</button><button class="ib" data-act="edit" data-id="${esc(t.id)}" aria-label="수정">${ico.edit}</button>`;
   return top('', '', right) + `
-  <div class="polar"><img class="tape" src="img/tape.png" alt=""><div class="pic">${cover ? `<img src="${esc(photoUrl(cover.thumb || cover.id))}" alt="대표 사진" data-act="lb" data-scope="trip" data-i="0">` : '<span class="mut" style="font-size:13px">사진이 없어요</span>'}</div></div>
+  <div class="polar"><img class="tape" src="img/tape.png" alt=""><div class="pic">${cover ? bigImg(cover, 'alt="대표 사진" data-act="lb" data-scope="trip" data-i="0"') : '<span class="mut" style="font-size:13px">사진이 없어요</span>'}</div></div>
   <div class="pad" style="margin-top:20px">
     <h1 style="margin:0;font-size:28px;line-height:1.2;letter-spacing:-.4px">${esc(t.title)}</h1>
     <p style="margin:6px 0 0;font-size:15px">${esc(range(t))} · ${nights(t)}</p>
     <div class="chips" style="margin-top:8px">${(t.places || []).map((p) => `<span class="chip">${p.k === 'w' ? flag(p.iso) + ' ' : ''}${esc(areaLabel(p))}</span>`).join('')}</div>
-    ${fam.length ? `<div class="chips" style="margin-top:8px" aria-label="함께 간 가족">${fam.map((f) => { const a = t.famAges ? t.famAges[f.id] : age(f.birth, t.start); return `<span class="chip on">${esc(f.name)}${a != null ? ' ' + a + '살' : ''}</span>`; }).join('')}</div>` : ''}
+    ${fam.length ? `<div class="chips" style="margin-top:8px" aria-label="함께 간 가족">${fam.map((f) => { const a = ageAt(f, t); return `<button class="chip on" data-act="person" data-id="${esc(f.id)}" aria-label="${esc(f.name)} 여행 연표 보기">${esc(f.name)}${a != null ? ' ' + a + '살' : ''}</button>`; }).join('')}</div>` : ''}
     ${t.memo ? `<p style="white-space:pre-wrap;margin:16px 0 0">${esc(t.memo)}</p>` : ''}
-    ${(t.photos || []).length ? `<section class="sec"><h2>사진 <span class="mut" style="font-weight:500">${t.photos.length}장</span></h2><div class="grid4">${t.photos.map((p, i) => `<button class="ph" data-act="lb" data-scope="trip" data-i="${i}" aria-label="사진 ${i + 1} 크게 보기"><img src="${esc(photoUrl(p.thumb || p.id))}" alt="" loading="lazy"></button>`).join('')}</div></section>` : ''}
+    ${(t.photos || []).length ? `<section class="sec"><div style="display:flex;align-items:center;gap:8px;margin-bottom:6px"><h2 style="flex:1;margin:0">사진 <span class="mut" style="font-weight:500">${t.photos.length}장</span></h2><button class="btn sm" data-act="ssplay" data-trip="${esc(t.id)}">▶ 슬라이드쇼</button></div><div class="grid4">${t.photos.map((p, i) => `<button class="ph" data-act="lb" data-scope="trip" data-i="${i}" aria-label="사진 ${i + 1} 크게 보기"><img src="${esc(photoUrl(p.thumb || p.id))}" alt="" loading="lazy"></button>`).join('')}</div></section>` : ''}
     <section class="sec"><div style="display:flex;align-items:center"><h2 style="flex:1;margin:0">다녀온 장소 <span class="mut" style="font-weight:500">${pl.length}곳</span></h2>${RO() ? '' : `<button class="btn sm" data-act="visitadd" data-trip="${esc(t.id)}">+ 장소</button>`}</div>
       ${pl.map(({ p, v }) => visitRowShort(p, v)).join('') || (RO() ? '<p class="note">등록된 장소가 없어요.</p>' : '<p class="note">식당, 카페, 명소 같은 장소를 남겨 두면 지역별로 모아 볼 수 있어요.</p>')}</section>
     ${RO() ? '' : `<div style="margin-top:28px"><button class="btn" data-act="deltrip" data-id="${esc(t.id)}" style="border-style:dashed">이 여행 지우기</button></div>`}
@@ -341,7 +399,7 @@ function vPlace() {
 function areaFromKey(a) { const [k, x, y] = a.split('|'); return k === 'kr' ? { k: 'kr', sido: x, sigun: y || null } : { k: 'w', region: x }; }
 function vPlaces() {
   const a = S.view.a, area = areaFromKey(a);
-  const all = S.places.filter((p) => p.area && (areaKey(p.area) === a || (area.k === 'kr' && !area.sigun && p.area.k === 'kr' && p.area.sido === area.sido)));
+  const all = PL().filter((p) => p.area && (areaKey(p.area) === a || (area.k === 'kr' && !area.sigun && p.area.k === 'kr' && p.area.sido === area.sido)));
   const f = S.filter;
   const list = (f === '전체' ? all : all.filter((p) => p.type === f)).sort((x, y) => (!!(x.closed && x.closed.kind) - !!(y.closed && y.closed.kind)) || (placeStats(y).avg - placeStats(x).avg) || placeStats(y).last.localeCompare(placeStats(x).last));
   const title = area.k === 'kr' ? (area.sigun || sidoBy(area.sido).name) : area.region;
@@ -357,21 +415,24 @@ function vPlaces() {
 /* ================= 화면: 기록하기 ================= */
 function newDraft(t, a) {
   const d = t ? JSON.parse(JSON.stringify(Object.assign({ pendingVisits: [] }, t, { photos: (t.photos || []).map((p) => Object.assign({}, p)) }))) :
-    { id: null, title: '', start: today(), end: today(), places: a ? [areaFromKeyFull(a)] : [], family: S.family.map((f) => f.id), memo: '', photos: [], pendingVisits: [] };
+    { id: null, title: '', start: today(), end: today(), places: a ? [areaFromKeyFull(a)] : [], family: S.family.filter((f) => f.def !== false).map((f) => f.id), memo: '', photos: [], pendingVisits: [] };
   d.shareIn = t ? S.shares.filter((s) => s.scope === 'some' && (s.trips || []).includes(t.id)).map((s) => s.id) : [];
   return d;
 }
 function areaFromKeyFull(a) { const r = areaFromKey(a); return r.k === 'w' ? Object.assign(r, { country: '', iso: '' }) : r; }
 function vEdit() {
   const d = S.draft;
-  const ph = d.photos.map((p, i) => `<div class="ph"><img src="${esc(p.url || photoUrl(p.thumb || p.id))}" alt="" data-act="cover" data-i="${i}">${i === 0 ? '<span class="cv">대표</span>' : ''}<button class="x" data-act="rmphoto" data-i="${i}" aria-label="사진 빼기">×</button></div>`).join('');
+  const n = d.photos.length;
+  const ph = d.photos.map((p, i) => d.reorder
+    ? `<div class="ph" data-dg="ph" data-di="${i}"><img src="${esc(p.url || photoUrl(p.thumb || p.id))}" alt="" draggable="false">${i === 0 ? '<span class="cv">대표</span>' : ''}<div class="mv"><button type="button" data-act="phmove" data-i="${i}" data-d="-1" aria-label="사진 ${i + 1} 앞으로" ${i ? '' : 'disabled'}>◀</button><button type="button" data-act="phmove" data-i="${i}" data-d="1" aria-label="사진 ${i + 1} 뒤로" ${i < n - 1 ? '' : 'disabled'}>▶</button></div></div>`
+    : `<div class="ph"><img src="${esc(p.url || photoUrl(p.thumb || p.id))}" alt="" data-act="cover" data-i="${i}">${i === 0 ? '<span class="cv">대표</span>' : ''}<button class="x" data-act="rmphoto" data-i="${i}" aria-label="사진 빼기">×</button></div>`).join('');
   const linked = S.places.flatMap((p) => p.visits.filter((v) => d.id && v.tripId === d.id).map((v) => ({ name: p.name, type: p.type, area: p.area, rating: v.rating })))
     .concat((d.pendingVisits || []).map((x) => { const p = x.placeId && S.places.find((y) => y.id === x.placeId); return { name: p ? p.name : x.newPlace.name, type: p ? p.type : x.newPlace.type, area: p ? p.area : x.newPlace.area, rating: x.visit.rating }; }));
   const max = photoMax(d.start, d.end), over = d.photos.length > max;
   return top(d.id ? '여행 고치기' : '여행 기록하기', '', `<button class="ib" data-act="save" aria-label="저장" style="width:auto;padding:0 10px;font-weight:700">저장</button>`) + `<form class="pad" id="ef" onsubmit="return false">
-    <section class="sec" style="margin-top:8px"><div style="display:flex;align-items:baseline"><label class="f" style="flex:1">사진 <span class="mut" style="font-weight:500">${d.photos.length} / ${max}장</span></label><span class="note" style="margin:0">눌러서 대표 사진 바꾸기</span></div>
-      <p class="note" style="margin:0 0 8px${over ? ';color:#A33;font-weight:700' : ''}">${over ? '사진이 ' + (d.photos.length - max) + '장 많아요. 빼야 저장할 수 있어요. ' : ''}이 여행은 ${tripDays(d.start, d.end)}일이라 최대 ${max}장 (당일 하루 ${RULE.shortPerDay}장, 1박 이상 하루 ${RULE.perDay}장)</p>
-      <div class="grid4">${d.photos.length < max ? `<label class="ph add" for="fileIn">${ico.plus}여러 장 추가</label>` : ''}${ph}</div>
+    <section class="sec" style="margin-top:8px"><div style="display:flex;align-items:baseline"><label class="f" style="flex:1">사진 <span class="mut" style="font-weight:500">${d.photos.length} / ${max}장</span></label>${n > 1 ? `<button type="button" class="btn sm${d.reorder ? ' dark' : ''}" data-act="phorder">${d.reorder ? '완료' : '순서 바꾸기'}</button>` : ''}</div>
+      <p class="note" style="margin:0 0 8px${over ? ';color:#A33;font-weight:700' : ''}">${over ? '사진이 ' + (d.photos.length - max) + '장 많아요. 빼야 저장할 수 있어요. ' : ''}${d.reorder ? '사진을 끌어서 옮기거나 ◀ ▶를 누르세요. 맨 앞 사진이 대표 사진이에요.' : `이 여행은 ${tripDays(d.start, d.end)}일이라 최대 ${max}장 (당일 하루 ${RULE.shortPerDay}장, 1박 이상 하루 ${RULE.perDay}장) · 사진을 누르면 대표 사진이 돼요`}</p>
+      <div class="grid4${d.reorder ? ' reorder' : ''}">${!d.reorder && d.photos.length < max ? `<label class="ph add" for="fileIn">${ico.plus}여러 장 추가</label>` : ''}${ph}</div>
       <input id="fileIn" type="file" accept="image/*" multiple hidden></section>
     <section class="sec"><label class="f" for="tt">여행 제목</label><input id="tt" class="inp" data-bind="title" value="${esc(d.title)}" placeholder="예: 강릉 여름휴가" maxlength="60"></section>
     <section class="sec" style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div><label class="f" for="ts">출발</label><input id="ts" type="date" class="inp" data-bind="start" value="${esc(d.start)}"></div><div><label class="f" for="te">도착</label><input id="te" type="date" class="inp" data-bind="end" value="${esc(d.end)}"></div></section>
@@ -436,7 +497,8 @@ function visitSheet() {
     <label class="f" style="margin-top:14px">별점</label>${starsHtml(v.rating)}
     <label class="f" for="vm" style="margin-top:10px">한 줄 평</label><textarea id="vm" class="inp" data-vbind="memo" style="min-height:70px" placeholder="예: 아침 순두부, 아이들도 잘 먹음">${esc(v.memo)}</textarea>
     <label class="f" style="margin-top:14px">사진 <span class="mut" style="font-weight:500">${nPh} / ${VISIT_PHOTOS}장 · 안 넣어도 돼요</span></label>
-    <div class="grid4">${(v.photos || []).map((p, i) => `<div class="ph"><img src="${esc(photoUrl(p.thumb || p.id))}" alt=""><button class="x" data-act="vrmphoto" data-old="1" data-i="${i}" aria-label="사진 빼기">×</button></div>`).join('')}${(v.newPhotos || []).map((p, i) => `<div class="ph"><img src="${esc(p.url)}" alt=""><button class="x" data-act="vrmphoto" data-i="${i}" aria-label="사진 빼기">×</button></div>`).join('')}${nPh < VISIT_PHOTOS ? `<label class="ph add" for="visitFile">${ico.plus}추가</label>` : ''}</div>
+    <div class="grid4">${(() => { const olds = (v.photos || []).map((p, i) => `<div class="ph"><img src="${esc(photoUrl(p.thumb || p.id))}" alt=""><button class="x" data-act="vrmphoto" data-old="1" data-i="${i}" aria-label="사진 빼기">×</button></div>`), news = (v.newPhotos || []).map((p, i) => `<div class="ph"><img src="${esc(p.url)}" alt=""><button class="x" data-act="vrmphoto" data-i="${i}" aria-label="사진 빼기">×</button></div>`); return (v.newFirst ? news.concat(olds) : olds.concat(news)).join(''); })()}${nPh < VISIT_PHOTOS ? `<label class="ph add" for="visitFile">${ico.plus}추가</label>` : ''}</div>
+    ${nPh === 2 ? '<button class="chip ghost" data-act="vswap" style="margin-top:8px">⇄ 사진 앞뒤 바꾸기</button>' : ''}
     <input id="visitFile" type="file" accept="image/*" multiple hidden>
     <div style="display:flex;gap:8px;margin-top:18px">${o.editing ? '<button class="btn" data-act="vdel" style="border-style:dashed">이 방문 지우기</button>' : ''}<button class="btn dark" data-act="vsave">저장</button></div></section>`;
 }
@@ -450,13 +512,12 @@ function vSaved() {
 }
 function vSettings() {
   return top('설정') + `<div class="pad">
-    <section class="sec" style="margin-top:6px"><div style="display:flex;align-items:center"><h2 style="flex:1;margin:0">우리 가족</h2><button class="btn sm" data-act="famadd">+ 추가</button></div>
-      <p class="note">생일을 넣어 두면 여행마다 그때 나이(만 나이)가 붙어요. 이름 대신 호칭도 좋아요.</p>
-      ${S.family.map((f) => `<button class="row" data-act="famedit" data-id="${esc(f.id)}"><span class="t"><b>${esc(f.name)}</b><small>${f.birth ? esc(dot(f.birth)) + ' · 지금 ' + age(f.birth, today()) + '살' : '생일 없음'}</small></span>${ico.chev}</button>`).join('') || '<p class="note">아직 없어요.</p>'}</section>
+    <section class="sec" style="margin-top:6px">${famSection()}</section>
     <section class="sec"><h2>저장</h2><p style="margin:0;font-size:14px">${esc(S.store ? S.store.label : '저장할 수 없음')}</p>
       <p class="note">${S.store && S.store.kind === 'drive' ? '드라이브의 data.json에 기록이, photos 폴더에 사진 원본이 저장돼요. backup 폴더에 주 1회 사본이 쌓여요.' : '구글 드라이브 버전으로 옮길 때는 아래 \'기록 내용 복사\'로 옮길 수 있어요.'}</p>
       <div style="display:flex;flex-direction:column;gap:8px;margin-top:12px">
         <button class="btn dark" data-act="backup">전체 백업 파일 만들기 (사진 포함)</button>
+        ${(() => { const n = needPrev().length; return n ? `<button class="btn" data-act="regenprev">사진 미리보기 고화질로 다시 만들기 · ${n}장</button>` : ''; })()}
         <label class="btn" for="restoreIn">백업 파일로 복원하기</label><input id="restoreIn" type="file" accept=".zip,application/zip" hidden>
         <p class="note" style="margin:0">백업 파일(zip)은 휴대폰 '파일' 앱이나 구글 드라이브에 넣어 두세요. 새 휴대폰에서 복원하면 사진까지 그대로 돌아와요.</p>
         ${S.store && S.store.switchable !== undefined || (S.store && S.store.kind === 'drive') ? `<button class="btn" data-act="switchstore">${S.store.kind === 'drive' ? '이 휴대폰에만 저장하도록 바꾸기' : '구글 드라이브에 저장하도록 바꾸기'}</button>` : ''}
@@ -469,6 +530,66 @@ function vSettings() {
     <section class="sec"><h2>보기</h2>${switchRow('bigtext', LS.get('ft.big') === '1', '글씨 크게', '화면 전체를 조금 크게 보여 줘요')}</section>
     <section class="sec"><a class="btn" href="privacy.html" target="_blank" rel="noopener">개인정보처리방침</a></section>
     <section class="sec"><h2>지도 데이터</h2><p class="note" style="margin:0">국내: 2018년 행정구역 경계에 2023년 군위군 대구 편입 반영 · 해외: Natural Earth 국가 경계를 17개 권역으로 묶음</p></section></div>`;
+}
+function famSection() {
+  const R = S.famReorder, list = R || S.family, n = list.length;
+  const btns = R ? '<button class="btn sm dark" data-act="famorderdone">완료</button>'
+    : (S.family.length > 1 ? '<button class="btn sm" data-act="famorder">순서 바꾸기</button>' : '') + '<button class="btn sm" data-act="famadd">+ 추가</button>';
+  return `<div style="display:flex;align-items:center;gap:6px"><h2 style="flex:1;margin:0">우리 가족</h2>${btns}</div>
+    <p class="note">${R ? '끌어서 옮기거나 ▲ ▼를 누르세요. 이 순서대로 여행에 이름이 나와요.' : '이름을 누르면 그 사람의 여행 연표가 열려요. 생일을 넣으면 여행마다 그때 나이(만 나이)가 붙어요.'}</p>
+    <div class="${R ? 'reorder' : ''}">${list.map((f, i) => R
+      ? `<div class="row famrow" data-dg="fam" data-di="${i}"><span class="grip" aria-hidden="true">≡</span><span class="t"><b>${esc(f.name)}</b></span><button class="ib" data-act="famup" data-i="${i}" aria-label="${esc(f.name)} 위로" ${i ? '' : 'disabled'}>▲</button><button class="ib" data-act="famdown" data-i="${i}" aria-label="${esc(f.name)} 아래로" ${i < n - 1 ? '' : 'disabled'}>▼</button></div>`
+      : `<div class="row" style="padding:0;gap:0"><button class="row" data-act="person" data-id="${esc(f.id)}" style="border:none;flex:1"><span class="t"><b>${esc(f.name)}${f.def === false ? '<span class="gonetag" style="background:var(--c1)">가끔 함께</span>' : ''}</b><small>${f.birth ? esc(dot(f.birth)) + ' · 지금 ' + age(f.birth, today()) + '살' : '생일 없음'} · 여행 ${S.trips.filter((t) => (t.family || []).includes(f.id)).length}번</small></span>${ico.chev}</button><button class="ib" data-act="famedit" data-id="${esc(f.id)}" aria-label="${esc(f.name)} 고치기">${ico.edit}</button></div>`).join('') || '<p class="note">아직 없어요.</p>'}</div>`;
+}
+function vPerson() {
+  const f = S.family.find((x) => x.id === S.view.id);
+  if (!f) return top('연표') + '<p class="empty">가족을 찾을 수 없어요.</p>';
+  const ts = S.trips.filter((t) => (t.family || []).includes(f.id)).sort((a, b) => (a.start || '').localeCompare(b.start || ''));
+  const sido = new Set(), places = new Set(), regions = new Set(); let abroad = false;
+  const groups = [];
+  ts.forEach((t) => {
+    const tags = [];
+    (t.places || []).forEach((p) => {
+      if (p.k === 'w') {
+        if (!abroad) { abroad = true; tags.push('첫 해외'); }
+        regions.add(p.region);
+        const nm = p.country || p.region; if (!places.has('w|' + nm)) { places.add('w|' + nm); tags.push('첫 ' + nm); }
+      } else {
+        const s = sidoBy(p.sido); if (s && !sido.has(p.sido)) { sido.add(p.sido); tags.push('첫 ' + s.short); }
+      }
+    });
+    const a = ageAt(f, t), key = a != null ? a + '살' : (t.start || '').slice(0, 4) + '년';
+    let g = groups[groups.length - 1]; if (!g || g.key !== key) groups.push(g = { key, list: [] });
+    g.list.push({ t, tags: [...new Set(tags)].slice(0, 3) });
+  });
+  const now = f.birth ? age(f.birth, today()) : null;
+  return top(f.name + ' 여행 연표', now != null ? '지금 ' + now + '살' : '', RO() ? '' : `<button class="ib" data-act="famedit" data-id="${esc(f.id)}" aria-label="${esc(f.name)} 고치기">${ico.edit}</button>`) + `<div class="pad">
+    <div class="stat" style="margin-top:8px"><span>여행 <b>${ts.length}</b>번</span><span>시·도 <b>${sido.size}</b>곳</span><span>해외 <b>${regions.size}</b>권역</span></div>
+    <div class="timeline">${groups.map((g) => `<h3>${esc(g.key)}</h3>${g.list.map(({ t, tags }) => `<button class="row" data-act="trip" data-id="${esc(t.id)}"><span class="t"><small>${esc(range(t))} · ${esc((t.places || []).map(areaLabel).join(', '))}</small><b>${esc(t.title)}</b>${tags.length ? `<span style="margin-top:3px">${tags.map((x) => `<span class="tt">${esc(x)}</span>`).join('')}</span>` : ''}</span>${ico.chev}</button>`).join('')}`).join('') || '<div class="empty"><img src="img/empty.png" alt="">아직 함께 간 여행이 없어요</div>'}</div></div>`;
+}
+function ssPickHtml() {
+  const ts = T().filter((t) => (t.photos || []).length);
+  const years = [...new Set(ts.map((t) => (t.start || '').slice(0, 4)))].filter(Boolean).sort().reverse();
+  const krs = {}, ws = {};
+  ts.forEach((t) => (t.places || []).forEach((p) => { if (p.k === 'kr') { const s = sidoBy(p.sido); if (s) krs[p.sido] = s.short; } else ws[p.region] = 1; }));
+  const chip = (k, label) => `<button class="chip" data-act="ssplay" data-k="${esc(k)}">${esc(label)}</button>`;
+  return `<button class="scrim" data-act="ovclose" aria-label="닫기"></button><section class="sheet" role="dialog" aria-label="슬라이드쇼 고르기"><div class="grab"></div><h2>어떤 사진을 틀까요?</h2>
+    ${S.who.length ? '<p class="note" style="margin:0 0 8px">고른 사람과 함께 간 여행 사진만 나와요.</p>' : ''}
+    <div class="chips">${chip('all', '전체 사진')}</div>
+    <label class="f" style="margin-top:14px">연도별</label><div class="chips">${years.map((y) => chip('y:' + y, y + '년')).join('')}</div>
+    ${Object.keys(krs).length ? `<label class="f" style="margin-top:14px">국내 지역별</label><div class="chips">${Object.entries(krs).sort().map(([c, n]) => chip('kr:' + c, n)).join('')}</div>` : ''}
+    ${Object.keys(ws).length ? `<label class="f" style="margin-top:14px">해외 권역별</label><div class="chips">${Object.keys(ws).sort().map((r) => chip('w:' + r, r)).join('')}</div>` : ''}
+    <p class="note">오래된 여행부터 차례로 넘어가요. 화면을 누르면 잠깐 멈춰요.</p></section>`;
+}
+function ssUrl(p) { return (p.prev && photoUrl(p.prev)) || (S.store && S.store.connected && photoUrl(p.id)) || photoUrl(p.thumb) || photoUrl(p.id); }
+function ssHtml() {
+  const o = S.ov, it = o.list[o.i], t = it.t;
+  const fam = famOf(t).map((f) => { const a = ageAt(f, t); return a != null ? f.name + ' ' + a + '살' : ''; }).filter(Boolean).join(' · ');
+  return `<div class="ss" data-act="sstap" role="dialog" aria-label="사진 슬라이드쇼">
+    <img src="${esc(ssUrl(it.p))}" alt="${esc(t.title)} 사진" draggable="false">
+    <div class="sstop"><button class="ib" data-act="ssclose" aria-label="슬라이드쇼 닫기">${ico.close}</button><span style="flex:1;font-size:13px" role="status">${o.i + 1} / ${o.list.length}${o.paused ? ' · 멈춤' : ''}</span>${[3, 5, 10].map((x) => `<button class="chip${o.speed === x ? ' on' : ''}" data-act="ssspeed" data-s="${x}" aria-pressed="${o.speed === x}">${x}초</button>`).join('')}</div>
+    <div class="sscap"><div style="flex:1;min-width:0"><b style="font-size:18px">${esc(t.title)}</b><div style="font-size:13px;opacity:.85">${esc(range(t))}${fam ? ' · ' + esc(fam) : ''}</div></div>
+      <button class="ib" data-act="ssgo" data-d="-1" aria-label="이전 사진">${ico.back}</button><button class="ib" data-act="ssgo" data-d="1" aria-label="다음 사진" style="transform:scaleX(-1)">${ico.back}</button></div></div>`;
 }
 function loginSection() {
   if (!S.store || (S.store.kind !== 'drive' && S.store.kind !== 'local')) return '';
@@ -545,6 +666,7 @@ function famSheet() {
   return `<button class="scrim" data-act="ovclose" aria-label="닫기"></button><section class="sheet" role="dialog" aria-label="가족"><div class="grab"></div><h2>${f.created ? '가족 고치기' : '가족 추가'}</h2>
     <label class="f" for="fn">호칭이나 이름</label><input id="fn" class="inp" data-fbind="name" value="${esc(f.name)}" placeholder="예: 첫째" maxlength="20">
     <label class="f" for="fb" style="margin-top:14px">생일</label><input id="fb" type="date" class="inp" data-fbind="birth" value="${esc(f.birth)}">
+    <div style="margin-top:8px">${switchRow('famdef', f.def !== false, '새 여행에 기본으로 넣기', '끄면 새 여행을 기록할 때 체크되지 않은 채로 나와요. 할머니, 할아버지처럼 가끔 함께하는 가족에게 좋아요.')}</div>
     <div style="display:flex;gap:8px;margin-top:18px">${f.created ? '<button class="btn" data-act="famdel" style="border-style:dashed">빼기</button>' : ''}<button class="btn dark" data-act="famsave">저장</button></div></section>`;
 }
 function confirmHtml() {
@@ -584,7 +706,7 @@ function vSignin() {
 }
 
 /* ================= 그리기 ================= */
-const VIEWS = { signin: vSignin, home: vHome, kr: vKr, sido: vSido, world: vWorld, trip: vTrip, edit: vEdit, places: vPlaces, place: vPlace, saved: vSaved, settings: vSettings, shares: vShares };
+const VIEWS = { signin: vSignin, home: vHome, kr: vKr, sido: vSido, world: vWorld, trip: vTrip, edit: vEdit, places: vPlaces, place: vPlace, saved: vSaved, settings: vSettings, shares: vShares, person: vPerson };
 const $lock = document.createElement('div'); document.body.appendChild($lock);
 let lockTimer = null;
 function renderLock() {
@@ -605,11 +727,12 @@ function render(nav) {
   }
   renderOv();
   renderLock();
+  hydrate();
   if (nav) window.scrollTo(0, 0);
 }
 function renderOv() {
   const o = S.ov;
-  $ov.innerHTML = S.locked ? '' : S.menu ? drawerHtml() : !o ? '' : o.t === 'share' ? shareSheet() : o.t === 'connect' ? connectHtml() : o.t === 'pinset' ? pinSetHtml() : o.t === 'pick' ? pickHtml() : o.t === 'place' ? placeSheet() : o.t === 'visit' ? visitSheet() : o.t === 'fam' ? famSheet() :
+  $ov.innerHTML = S.locked ? '' : S.menu ? drawerHtml() : !o ? '' : o.t === 'ss' ? ssHtml() : o.t === 'sspick' ? ssPickHtml() : o.t === 'share' ? shareSheet() : o.t === 'connect' ? connectHtml() : o.t === 'pinset' ? pinSetHtml() : o.t === 'pick' ? pickHtml() : o.t === 'place' ? placeSheet() : o.t === 'visit' ? visitSheet() : o.t === 'fam' ? famSheet() :
     o.t === 'confirm' ? confirmHtml() : o.t === 'lb' ? lbHtml() : o.t === 'progress' ? progressHtml() : o.t === 'import' ? importHtml() : '';
   document.body.style.overflow = $ov.innerHTML ? 'hidden' : '';
 }
@@ -619,15 +742,22 @@ function ask(msg, sub, ok) { return new Promise((res) => { S.ov = { t: 'confirm'
 async function persist(fn, label) {
   try { await fn(); return true; } catch (e) { toast((label || '저장') + '하지 못했어요. 잠시 뒤 다시 해 주세요.'); console.error(e); return false; }
 }
-async function makeThumb(file) {
+async function makeThumb(file, max, q) {
   const url = URL.createObjectURL(file);
   const img = new Image(); img.src = url;
   await img.decode();
-  const s = Math.min(1, 480 / Math.max(img.naturalWidth, img.naturalHeight));
+  const s = Math.min(1, (max || 480) / Math.max(img.naturalWidth, img.naturalHeight));
   const c = document.createElement('canvas'); c.width = Math.round(img.naturalWidth * s); c.height = Math.round(img.naturalHeight * s);
   c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-  const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.82));
+  const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', q || 0.82));
   return { blob, url };
+}
+/* 작은 사진(목록용 480)과 고화질 미리보기(1280) 두 가지를 만든다 */
+async function makeSizes(file) {
+  const th = await makeThumb(file);
+  let prev = null;
+  try { const pv = await makeThumb(file, 1280, 0.86); prev = pv.blob; URL.revokeObjectURL(pv.url); } catch (e) { /* 작은 사진만 */ }
+  return { thumbBlob: th.blob, prevBlob: prev, url: th.url };
 }
 async function saveDraft() {
   if (S.busy) return;
@@ -644,6 +774,7 @@ async function saveDraft() {
       S.ov = { t: 'progress', msg: '사진을 올리는 중이에요', done: 0, total: fresh.length }; renderOv();
       for (const p of fresh) {
         p.id = await S.store.putPhoto(p.file, p.file.name);
+        if (p.prevBlob) p.prev = await S.store.putPhoto(p.prevBlob, 'prev_' + (p.file.name || 'photo.jpg'));
         p.thumb = await S.store.putPhoto(p.thumbBlob, 'thumb_' + (p.file.name || 'photo.jpg'));
         S.ov.done++; renderOv();
       }
@@ -651,7 +782,7 @@ async function saveDraft() {
     const now = new Date().toISOString();
     const base = S.trips.find((x) => x.id === d.id) || {};
     const t = { ...base, v: DATA_VERSION, id: d.id || nid(), title: d.title.trim(), start: d.start, end: d.end || d.start, places: d.places, family: d.family, memo: d.memo.trim(),
-      photos: d.photos.map((p) => ({ id: p.id, thumb: p.thumb })), createdAt: d.createdAt || now, updatedAt: now };
+      photos: d.photos.map((p) => (p.prev ? { id: p.id, thumb: p.thumb, prev: p.prev } : { id: p.id, thumb: p.thumb })), createdAt: d.createdAt || now, updatedAt: now };
     if (S.shares.some((x) => x.scope === 'some')) {
       S.shares = S.shares.map((x) => x.scope !== 'some' ? x : Object.assign({}, x, { trips: d.shareIn.includes(x.id) ? [...new Set((x.trips || []).concat(t.id))] : (x.trips || []).filter((y) => y !== t.id) }));
     }
@@ -681,20 +812,20 @@ function buildShare(sh) {
   const trips = chosen.map((t) => {
     const famAges = {};
     (t.family || []).forEach((id) => { famUsed.add(id); const f = S.family.find((x) => x.id === id); const a = f ? age(f.birth, t.start) : null; if (a != null) famAges[id] = a; });
-    return { id: t.id, v: t.v, title: t.title, start: t.start, end: t.end, places: t.places, family: t.family || [], famAges, memo: sh.memo ? (t.memo || '') : '', photos: (t.photos || []).map((p) => ({ id: p.id, thumb: p.thumb })) };
+    return { id: t.id, v: t.v, title: t.title, start: t.start, end: t.end, places: t.places, family: t.family || [], famAges, memo: sh.memo ? (t.memo || '') : '', photos: (t.photos || []).map((p) => (p.prev ? { id: p.id, thumb: p.thumb, prev: p.prev } : { id: p.id, thumb: p.thumb })) };
   });
   const places = S.places.map((p) => {
     const vs = sh.scope === 'all' ? p.visits : p.visits.filter((v) => v.tripId && tids.has(v.tripId));
     if (!vs.length && sh.scope !== 'all') return null;
     const r = { id: p.id, v: p.v, name: p.name, type: p.type, area: p.area, address: p.address || '',
-      visits: vs.map((v) => ({ id: v.id, date: v.date, rating: sh.notes ? (v.rating || 0) : 0, memo: sh.notes ? (v.memo || '') : '', photos: (v.photos || []).map((x) => ({ id: x.id, thumb: x.thumb })), tripId: v.tripId && tids.has(v.tripId) ? v.tripId : null })) };
+      visits: vs.map((v) => ({ id: v.id, date: v.date, rating: sh.notes ? (v.rating || 0) : 0, memo: sh.notes ? (v.memo || '') : '', photos: (v.photos || []).map((x) => (x.prev ? { id: x.id, thumb: x.thumb, prev: x.prev } : { id: x.id, thumb: x.thumb })), tripId: v.tripId && tids.has(v.tripId) ? v.tripId : null })) };
     if (p.closed && p.closed.kind) r.closed = p.closed;
     return r;
   }).filter(Boolean);
   const family = S.family.filter((f) => famUsed.has(f.id)).map((f) => ({ id: f.id, name: f.name }));
   const photos = [];
-  trips.forEach((t) => t.photos.forEach((p) => photos.push(p.id, p.thumb)));
-  places.forEach((p) => p.visits.forEach((v) => v.photos.forEach((x) => photos.push(x.id, x.thumb))));
+  trips.forEach((t) => t.photos.forEach((p) => photos.push(p.id, p.thumb, p.prev)));
+  places.forEach((p) => p.visits.forEach((v) => v.photos.forEach((x) => photos.push(x.id, x.thumb, x.prev))));
   return { payload: { app: 'family-trip-share', v: DATA_VERSION, name: sh.name, updatedAt: new Date().toISOString(), trips, places, family }, photos: [...new Set(photos.filter(Boolean))] };
 }
 async function syncAllShares(list, progress) {
@@ -766,8 +897,9 @@ async function readZip(blob) {
 const extOf = (type) => (/png/.test(type) ? 'png' : /webp/.test(type) ? 'webp' : /heic/.test(type) ? 'heic' : 'jpg');
 function allPhotoRefs() {
   const ids = new Set();
-  S.trips.forEach((t) => (t.photos || []).forEach((p) => { if (p.id) ids.add(p.id); if (p.thumb) ids.add(p.thumb); }));
-  S.places.forEach((p) => (p.visits || []).forEach((v) => (v.photos || []).forEach((x) => { if (x.id) ids.add(x.id); if (x.thumb) ids.add(x.thumb); })));
+  const add = (x) => [x.id, x.thumb, x.prev].forEach((k) => k && ids.add(k));
+  S.trips.forEach((t) => (t.photos || []).forEach(add));
+  S.places.forEach((p) => (p.visits || []).forEach((v) => (v.photos || []).forEach(add)));
   return [...ids];
 }
 async function saveFile(name, blob) {
@@ -813,8 +945,8 @@ async function restoreAll(file) {
     const places = m.places.filter((p) => !S.places.some((x) => x.id === p.id));
     const names = Object.keys(z), map = {};
     const refs = new Set();
-    trips.forEach((t) => (t.photos || []).forEach((p) => { refs.add(p.id); refs.add(p.thumb); }));
-    places.forEach((p) => p.visits.forEach((v) => (v.photos || []).forEach((x) => { refs.add(x.id); refs.add(x.thumb); })));
+    trips.forEach((t) => (t.photos || []).forEach((p) => { refs.add(p.id); refs.add(p.thumb); refs.add(p.prev); }));
+    places.forEach((p) => p.visits.forEach((v) => (v.photos || []).forEach((x) => { refs.add(x.id); refs.add(x.thumb); refs.add(x.prev); })));
     const list = [...refs].filter(Boolean);
     S.ov = { t: 'progress', msg: '사진을 다시 올리는 중이에요', done: 0, total: list.length + trips.length + places.length + 1 }; renderOv();
     for (const id of list) {
@@ -822,7 +954,7 @@ async function restoreAll(file) {
       if (nm) { const ext = nm.split('.').pop(); map[id] = await S.store.putPhoto(new Blob([z[nm]], { type: ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg' }), nm.slice(7)); }
       S.ov.done++; renderOv();
     }
-    const fix = (arr) => (arr || []).filter((p) => map[p.id]).map((p) => ({ id: map[p.id], thumb: map[p.thumb] || map[p.id] }));
+    const fix = (arr) => (arr || []).filter((p) => map[p.id]).map((p) => { const r = { id: map[p.id], thumb: map[p.thumb] || map[p.id] }; if (map[p.prev]) r.prev = map[p.prev]; return r; });
     if (!S.family.length && Array.isArray(d.family) && d.family.length) { await S.store.saveFamily(d.family); S.family = d.family; }
     S.ov.done++; renderOv();
     for (const t of trips) { t.photos = fix(t.photos); await S.store.saveTrip(t); S.trips.push(t); S.ov.done++; renderOv(); }
@@ -910,8 +1042,14 @@ const A = {
     else { const t = S.trips.find((x) => x.id === S.view.id); list = t ? t.photos : []; }
     if (!list.length) return;
     const i = +el.dataset.i;
-    S.ov = { t: 'lb', list, i, urls: list.map((p) => photoUrl(p.id) || photoUrl(p.thumb)) };
-    if (S.store.preloadPhotos) { await S.store.preloadPhotos(list.map((p) => p.id)); S.ov.urls = list.map((p) => photoUrl(p.id) || photoUrl(p.thumb)); }
+    const best = (p) => photoUrl(p.id) || (p.prev && photoUrl(p.prev)) || photoUrl(p.thumb);
+    S.ov = { t: 'lb', list, i, urls: list.map(best) };
+    if (S.store.preloadPhotos) {
+      if (needConnect()) await S.store.preloadPhotos(list.map((p) => p.prev).filter(Boolean), keepPrev());
+      else await S.store.preloadPhotos(list.map((p) => p.id));
+      if (!S.ov || S.ov.t !== 'lb') return;
+      S.ov.urls = list.map(best);
+    }
     renderOv();
   },
   lbstep: (el) => { S.ov.i = Math.max(0, Math.min(S.ov.list.length - 1, S.ov.i + +el.dataset.d)); renderOv(); },
@@ -975,11 +1113,17 @@ const A = {
     if (S.busy) return; S.busy = true;
     const keepOv = o;
     try {
-      const photos = (v.photos || []).slice();
+      const olds = (v.photos || []).slice(), ups = [];
       if (v.newPhotos.length) {
         S.ov = { t: 'progress', msg: '사진을 올리는 중이에요', done: 0, total: v.newPhotos.length }; renderOv();
-        for (const p of v.newPhotos) { photos.push({ id: await S.store.putPhoto(p.file, p.file.name), thumb: await S.store.putPhoto(p.thumbBlob, 'thumb_' + (p.file.name || 'photo.jpg')) }); S.ov.done++; renderOv(); }
+        for (const p of v.newPhotos) {
+          const nm = p.file.name || 'photo.jpg', rec = { id: await S.store.putPhoto(p.file, p.file.name) };
+          if (p.prevBlob) rec.prev = await S.store.putPhoto(p.prevBlob, 'prev_' + nm);
+          rec.thumb = await S.store.putPhoto(p.thumbBlob, 'thumb_' + nm);
+          ups.push(rec); S.ov.done++; renderOv();
+        }
       }
+      const photos = v.newFirst ? ups.concat(olds) : olds.concat(ups);
       const visit = { id: v.id, date: v.date, rating: v.rating || 0, memo: (v.memo || '').trim(), photos, tripId: o.tripId || null };
       if (S.store.preloadPhotos) await S.store.preloadPhotos(photos.map((x) => x.thumb));
       if (keepOv.draft) {
@@ -1027,6 +1171,7 @@ const A = {
   famsave: async () => {
     const f = S.ov.fam; if (!f.name.trim()) { toast('호칭이나 이름을 적어 주세요'); return; }
     const rec = { id: f.id, name: f.name.trim(), birth: f.birth || '' };
+    if (f.def === false) rec.def = false;
     const next = S.family.some((x) => x.id === rec.id) ? S.family.map((x) => (x.id === rec.id ? rec : x)) : S.family.concat(rec);
     if (!(await persist(() => S.store.saveFamily(next)))) return;
     S.family = next; S.ov = null; render();
@@ -1074,6 +1219,52 @@ const A = {
     location.reload();
   },
   backup: exportAll,
+  /* 함께 간 사람 거르기 */
+  whoopen: () => { S.whoOpen = !S.whoOpen; render(); },
+  whotoggle: (el) => { const id = el.dataset.id, i = S.who.indexOf(id); if (i >= 0) S.who.splice(i, 1); else S.who.push(id); render(); },
+  whoclear: () => { S.who = []; S.whoOpen = false; render(); },
+  person: (el) => go('person', { id: el.dataset.id }),
+  /* 가족 */
+  famdef: () => { const f = S.ov.fam; f.def = f.def === false; renderOv(); },
+  famorder: () => { S.famReorder = S.family.slice(); render(); },
+  famup: (el) => { moveItem('fam', +el.dataset.i, +el.dataset.i - 1); },
+  famdown: (el) => { moveItem('fam', +el.dataset.i, +el.dataset.i + 1); },
+  famorderdone: async () => {
+    const next = S.famReorder; S.famReorder = null;
+    if (next.map((f) => f.id).join() !== S.family.map((f) => f.id).join()) {
+      if (!(await persist(() => S.store.saveFamily(next)))) { render(); return; }
+      S.family = next; toast('가족 순서를 바꿨어요');
+    }
+    render();
+  },
+  /* 사진 순서 */
+  phorder: () => { S.draft.reorder = !S.draft.reorder; render(); },
+  phmove: (el) => moveItem('ph', +el.dataset.i, +el.dataset.i + +el.dataset.d),
+  vswap: () => {
+    const v = S.ov.visit;
+    if ((v.photos || []).length === 2) v.photos.reverse(); else if ((v.newPhotos || []).length === 2) v.newPhotos.reverse(); else v.newFirst = !v.newFirst;
+    renderOv();
+  },
+  regenprev: regenPrev,
+  /* 슬라이드쇼 */
+  sspick: () => { S.ov = { t: 'sspick' }; renderOv(); },
+  ssplay: (el) => {
+    let ts;
+    if (el.dataset.trip) ts = S.trips.filter((t) => t.id === el.dataset.trip);
+    else {
+      const k = el.dataset.k || 'all';
+      ts = T().filter((t) => k === 'all' || (k.startsWith('y:') ? (t.start || '').startsWith(k.slice(2)) : (t.places || []).some((p) => (k.startsWith('kr:') ? p.k === 'kr' && p.sido === k.slice(3) : p.k === 'w' && p.region === k.slice(2)))));
+      ts = ts.slice().sort((a, b) => (a.start || '').localeCompare(b.start || ''));
+    }
+    const list = ts.flatMap((t) => (t.photos || []).map((p) => ({ p, t })));
+    if (!list.length) { toast('보여 줄 사진이 없어요'); return; }
+    S.ov = { t: 'ss', list, i: 0, speed: +(LS.get('ft.ssSpeed') || 5), paused: false };
+    wakeOn(); ssGo(0);
+  },
+  sstap: () => { if (!S.ov || S.ov.t !== 'ss') return; S.ov.paused = !S.ov.paused; renderOv(); ssSchedule(); },
+  ssspeed: (el) => { S.ov.speed = +el.dataset.s; LS.set('ft.ssSpeed', String(S.ov.speed)); S.ov.paused = false; renderOv(); ssSchedule(); },
+  ssgo: (el) => ssGo(+el.dataset.d),
+  ssclose: () => { clearTimeout(ssTimer); wakeOff(); S.ov = null; renderOv(); },
   /* 장소 정보 */
   pclosed: (el) => { const k = el.dataset.k; S.ov.place.closed = k === '영업 중' ? null : Object.assign({ since: '', note: '' }, S.ov.place.closed || {}, { kind: k }); renderOv(); },
   parea: () => { const a = S.ov.place.area; S.pick = { tab: a && a.k === 'w' ? 'w' : 'kr', sido: null, region: null, target: 'place', ret: S.ov }; S.ov = { t: 'pick' }; renderOv(); },
@@ -1201,6 +1392,61 @@ const A = {
     S.busy = false; render();
   }
 };
+function moveItem(group, from, to) {
+  const arr = group === 'fam' ? S.famReorder : group === 'ph' ? S.draft && S.draft.photos : null;
+  if (!arr || to < 0 || to >= arr.length || from === to) return;
+  const [x] = arr.splice(from, 1); arr.splice(to, 0, x); render();
+}
+function needPrev() {
+  const out = [];
+  S.trips.forEach((t) => (t.photos || []).forEach((p) => { if (!p.prev && p.id) out.push({ rec: t, p }); }));
+  S.places.forEach((pl) => pl.visits.forEach((v) => (v.photos || []).forEach((p) => { if (!p.prev && p.id) out.push({ rec: pl, p }); })));
+  return out;
+}
+async function regenPrev() {
+  if (S.busy) return;
+  const jobs = needPrev();
+  if (!jobs.length) { toast('모든 사진이 이미 고화질이에요'); return; }
+  if (!(await ask('사진 ' + jobs.length + '장의 미리보기를 고화질로 다시 만들까요?', '드라이브의 원본을 내려받아 새로 만들어요. 와이파이에서 하는 걸 권해요. 중간에 멈춰도 다음에 이어서 할 수 있어요.', '시작'))) return;
+  S.busy = true; S.ov = { t: 'progress', msg: '고화질 미리보기를 만드는 중이에요', done: 0, total: jobs.length }; renderOv();
+  const dirty = new Set(); let fail = 0;
+  const flushDirty = async () => { for (const r of dirty) { if (r.visits) await S.store.savePlace(r); else await S.store.saveTrip(r); } dirty.clear(); };
+  try {
+    for (const j of jobs) {
+      try {
+        const b = await S.store.getPhotoBlob(j.p.id);
+        const r = await makeThumb(b, 1280, 0.86); URL.revokeObjectURL(r.url);
+        j.p.prev = await S.store.putPhoto(r.blob, 'prev_' + j.p.id + '.jpg');
+        dirty.add(j.rec);
+      } catch (e) { fail++; }
+      S.ov.done++; renderOv();
+      if (dirty.size >= 5) await flushDirty();
+    }
+    await flushDirty();
+    toast('미리보기를 고화질로 바꿨어요' + (fail ? ' (' + fail + '장은 원본을 읽지 못해 그대로 뒀어요)' : ''));
+  } catch (e) { console.error(e); toast('중간에 멈췄어요. 다시 누르면 이어서 해요.'); }
+  S.busy = false; S.ov = null; render();
+}
+/* 슬라이드쇼 */
+let ssTimer = null, wake = null;
+async function wakeOn() { try { if (navigator.wakeLock) wake = await navigator.wakeLock.request('screen'); } catch (e) { wake = null; } }
+function wakeOff() { try { if (wake) wake.release(); } catch (e) { /* 무시 */ } wake = null; }
+function ssSchedule() {
+  clearTimeout(ssTimer);
+  if (S.ov && S.ov.t === 'ss' && !S.ov.paused) ssTimer = setTimeout(() => ssGo(1), S.ov.speed * 1000);
+}
+function ssNeed(p) { return p.prev || (S.store && S.store.connected ? p.id : p.thumb); }
+async function ssGo(d) {
+  const o = S.ov; if (!o || o.t !== 'ss') return;
+  clearTimeout(ssTimer);
+  const n = o.list.length, i = ((o.i + d) % n + n) % n;
+  if (S.store.preloadPhotos) {
+    await S.store.preloadPhotos([ssNeed(o.list[i].p)], keepPrev());
+    S.store.preloadPhotos([ssNeed(o.list[(i + 1) % n].p)], keepPrev());
+  } else { const nx = new Image(); nx.src = ssUrl(o.list[(i + 1) % n].p); }
+  if (S.ov !== o) return;
+  o.i = i; renderOv(); ssSchedule();
+}
 function allThumbs() {
   return S.trips.flatMap((t) => (t.photos || []).map((p) => p.thumb)).concat(S.places.flatMap((p) => p.visits.flatMap((v) => (v.photos || []).map((x) => x.thumb)))).filter(Boolean);
 }
@@ -1222,8 +1468,8 @@ function addArea(a) {
   S.ov = null; render();
 }
 
-const NEEDS_DRIVE = new Set(['save', 'deltrip', 'vsave', 'vdel', 'psave', 'pdel', 'famsave', 'famdel', 'sample', 'importrun', 'wipe', 'backup', 'sharesave', 'sharestop', 'autologin']);
-const VIEW_OK = new Set(['back', 'home', 'go', 'trip', 'sido', 'places', 'place', 'selkr', 'selsg', 'selw', 'menu', 'menuclose', 'zoom', 'filter', 'mapof', 'lb', 'lbstep', 'ovclose', 'bigtext']);
+const NEEDS_DRIVE = new Set(['save', 'deltrip', 'vsave', 'vdel', 'psave', 'pdel', 'famsave', 'famdel', 'famorderdone', 'regenprev', 'sample', 'importrun', 'wipe', 'backup', 'sharesave', 'sharestop', 'autologin']);
+const VIEW_OK = new Set(['back', 'home', 'go', 'trip', 'sido', 'places', 'place', 'selkr', 'selsg', 'selw', 'menu', 'menuclose', 'zoom', 'filter', 'mapof', 'lb', 'lbstep', 'ovclose', 'bigtext', 'person', 'whoopen', 'whotoggle', 'whoclear', 'sspick', 'ssplay', 'sstap', 'ssspeed', 'ssgo', 'ssclose']);
 const LOCK_OK = new Set(['pinkey', 'pindel', 'pinforgot', 'pinforgotno', 'pinforgotyes']);
 document.addEventListener('click', (e) => {
   const el = e.target.closest('[data-act]');
@@ -1238,9 +1484,37 @@ document.addEventListener('click', (e) => {
   }
   f(el);
 });
+/* 끌어서 순서 바꾸기 (순서 바꾸기 모드에서만) */
+let drag = null;
+document.addEventListener('pointerdown', (e) => {
+  const el = e.target.closest('.reorder [data-dg]');
+  if (!el || e.target.closest('button')) return;
+  drag = { el, group: el.dataset.dg, from: +el.dataset.di, x0: e.clientX, y0: e.clientY, on: false, over: null };
+});
+document.addEventListener('pointermove', (e) => {
+  if (!drag) return;
+  const dx = e.clientX - drag.x0, dy = e.clientY - drag.y0;
+  if (!drag.on) { if (Math.hypot(dx, dy) < 6) return; drag.on = true; drag.el.classList.add('lift'); }
+  e.preventDefault();
+  drag.el.style.transform = `translate(${dx}px,${dy}px)`;
+  const hit = document.elementFromPoint(e.clientX, e.clientY);
+  const tg = hit && hit.closest(`.reorder [data-dg="${drag.group}"]`);
+  if (drag.over && drag.over !== tg) drag.over.classList.remove('over');
+  drag.over = tg && tg !== drag.el ? tg : null;
+  if (drag.over) drag.over.classList.add('over');
+}, { passive: false });
+function endDrag() {
+  if (!drag) return;
+  const d = drag; drag = null;
+  d.el.classList.remove('lift'); d.el.style.transform = '';
+  if (d.over) { d.over.classList.remove('over'); moveItem(d.group, d.from, +d.over.dataset.di); }
+}
+document.addEventListener('pointerup', endDrag);
+document.addEventListener('pointercancel', endDrag);
 let hiddenAt = 0;
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) { hiddenAt = Date.now(); return; }
+  if (S.ov && S.ov.t === 'ss') wakeOn();
   if (hiddenAt && Date.now() - hiddenAt > 60000 && !S.locked && canLock()) { S.locked = true; pinBuf = ''; S.forgot = false; render(); }
 });
 document.addEventListener('input', (e) => {
@@ -1269,7 +1543,7 @@ document.addEventListener('change', async (e) => {
     for (const f of [...el.files]) {
       if (room <= 0) { cut++; continue; }
       if (f.size > 20 * 1024 * 1024) continue;
-      try { const th = await makeThumb(f); v.newPhotos.push({ file: f, thumbBlob: th.blob, url: th.url }); room--; } catch (err) { /* 건너뜀 */ }
+      try { v.newPhotos.push(Object.assign({ file: f }, await makeSizes(f))); room--; } catch (err) { /* 건너뜀 */ }
     }
     if (cut) toast('방문 한 번에 사진은 ' + VISIT_PHOTOS + '장까지예요');
     renderOv(); return;
@@ -1281,7 +1555,7 @@ document.addEventListener('change', async (e) => {
   if (el.files.length > files.length) toast('이 여행은 최대 ' + photoMax(S.draft.start, S.draft.end) + '장이라 ' + (el.files.length - files.length) + '장은 빼고 넣었어요');
   for (const f of files) {
     if (f.size > 20 * 1024 * 1024) { skipped++; continue; }
-    try { const th = await makeThumb(f); S.draft.photos.push({ file: f, thumbBlob: th.blob, url: th.url }); } catch (err) { skipped++; }
+    try { S.draft.photos.push(Object.assign({ file: f }, await makeSizes(f))); } catch (err) { skipped++; }
   }
   if (skipped) toast(skipped + '장은 넣지 못했어요 (20MB 넘음 또는 읽을 수 없는 형식)');
   render();

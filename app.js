@@ -9,9 +9,18 @@ const S = { store: null, trips: [], places: [], family: [], view: { name: 'home'
 /* 데이터 형식 버전. 저장 형식을 바꿀 때만 올리고, 아래 migrate에 옛 형식 → 새 형식 변환을 한 단계씩 더한다.
    앱 화면을 고치는 일반 업데이트에서는 그대로 둔다. */
 const DATA_VERSION = 2;
+/* 1.7.0: 해외 '동아시아'를 일본·중국·대만으로 나눴다. 나라가 적혀 있으면 새 권역으로 옮긴다 */
+const EA = { JP: '일본', CN: '중국', HK: '중국', MO: '중국', TW: '대만', MN: '중앙아시아·캅카스' };
+function fixArea(a) {
+  if (!a || a.k !== 'w' || a.region !== '동아시아') return a;
+  const iso = a.iso || ((window.COUNTRIES || []).find((c) => c[0] === a.country) || [])[1];
+  return EA[iso] ? Object.assign({}, a, { region: EA[iso] }) : a;
+}
 function migrate(rec) {
   const r = Object.assign({}, rec);
   if (!r.v) r.v = 1;            // 시험판 1 이전 기록(번호 없음)은 1로 본다
+  if (Array.isArray(r.places)) r.places = r.places.map(fixArea);
+  if (r.area) r.area = fixArea(r.area);
   return r;
 }
 /* v1 → v2: 장소의 메모·다시 가고 싶어요·연결 여행을 '방문 기록' 목록으로 바꾼다 */
@@ -30,18 +39,36 @@ function migrateAll(trips, places) {
   });
   return { trips, places };
 }
-/* 사진 장수 규칙: 여행 일수가 shortDays 이하면 하루 shortPerDay장, 넘으면 하루 perDay장 */
-const RULE = Object.assign({ shortDays: 1, shortPerDay: 5, perDay: 3 }, (window.APP_CONFIG || {}).photoRule || {});
+/* 사진 장수 규칙: 여행 하루에 5장 (1박2일 10장, 2박3일 15장) */
+const PER_DAY = 5;
 function tripDays(s, e) { if (!s) return 1; return Math.max(1, Math.round((Date.parse(e || s) - Date.parse(s)) / 864e5) + 1); }
-function photoMax(s, e) { const d = tripDays(s, e); return d * (d <= RULE.shortDays ? RULE.shortPerDay : RULE.perDay); }
+function photoMax(s, e) { return tripDays(s, e) * PER_DAY; }
 const VISIT_PHOTOS = 2;
 const starText = (n) => (n ? '★'.repeat(n) + '☆'.repeat(5 - n) : '별점 없음');
 function placeStats(p) {
   const v = p.visits || [], r = v.filter((x) => x.rating);
   return { n: v.length, avg: r.length ? r.reduce((a, b) => a + b.rating, 0) / r.length : 0, last: v.map((x) => x.date).sort().pop() || '' };
 }
-const PAL = ['#1F5A6B', '#4F8797', '#8DB5C0', '#CFE0E4'];
-const PAPER = '#FBFAF6';
+const PAL = ['#3E8E3A', '#6DB250', '#A5D27A', '#D8EDB4'];
+const PAPER = '#FFF4D9';
+const BORDER = '#6B4423';
+const px = (n, cls, alt) => `<img src="img/px/${n}.png" alt="${alt || ''}"${cls ? ` class="${cls}"` : ''}>`;
+const TYPE_ICON = { 식당: 'place_restaurant', 카페: 'place_cafe', 명소: 'place_landmark', 자연: 'place_nature', 숙소: 'place_hotel', 체험: 'place_activity' };
+const typeIco = (t) => px(TYPE_ICON[t] || 'place_landmark', 'ti', t);
+/* 가족 캐릭터: 아빠·엄마·첫째·둘째 네 명 */
+const CHARS = [['father', '아빠'], ['mother', '엄마'], ['older_daughter', '첫째'], ['younger_daughter', '둘째']];
+function charOf(f) {
+  if (!f) return '';
+  if (f.char !== undefined) return f.char;
+  const n = f.name || '';
+  return /아빠|아버지|남편/.test(n) ? 'father' : /엄마|어머니|아내/.test(n) ? 'mother' : /첫째|큰딸|맏/.test(n) ? 'older_daughter' : /둘째|작은딸|막내/.test(n) ? 'younger_daughter' : '';
+}
+function avatar(f, size, cls) {
+  const c = charOf(f), sz = size || 24;
+  if (c) return `<img class="av${cls ? ' ' + cls : ''}" src="img/px/${c}_profile.png" alt="" style="width:${sz}px;height:${sz}px">`;
+  return `<span class="av${cls ? ' ' + cls : ''}" aria-hidden="true" style="width:${sz}px;height:${sz}px;display:inline-flex;align-items:center;justify-content:center;background:var(--soft);border:1.5px solid var(--woodd);font-size:${Math.round(sz * 0.45)}px;font-weight:700">${esc((f && f.name || '?').slice(0, 1))}</span>`;
+}
+const REGION_N = () => Object.values(window.REGIONS).flat().length;
 const TYPES = ['식당', '카페', '명소', '자연', '숙소', '체험'];
 const METRO = { '11': [124, 76], '21': [232, 206], '22': [198, 150], '23': [90, 60], '24': [109, 209], '25': [146, 144], '26': [240, 180], '29': [124, 116] };
 const isMetro = (c) => c < '30';
@@ -54,13 +81,13 @@ const ico = {
   chev: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>',
   close: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>',
   gear: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/></svg>',
-  edit: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h8M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z"/></svg>',
-  share: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V3M8 7l4-4 4 4"/><path d="M5 12v8h14v-8"/></svg>',
+  edit: '<img src="img/px/action_edit.png" alt="">',
+  share: '<img src="img/px/action_share.png" alt="">',
   list: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>',
   plus: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
-  globe: '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/></svg>',
-  kr: '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3l3 2 2-1 2 3-1 3 2 3-2 3 1 3-3 2-3-1-2 1-2-3 1-3-2-3 2-3-1-3z"/></svg>',
-  pen: '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h8M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z"/></svg>'
+  globe: '<img src="img/px/menu_overseas.png" alt="">',
+  kr: '<img src="img/px/menu_domestic.png" alt="">',
+  pen: '<img src="img/px/tab_records.png" alt="">'
 };
 const flag = (iso) => iso && /^[A-Z]{2}$/.test(iso) ? String.fromCodePoint(...[...iso].map((c) => 127397 + c.charCodeAt(0))) : '';
 const country = (name) => window.COUNTRIES.find((c) => c[0] === name);
@@ -147,18 +174,30 @@ function back() { S.view = S.stack.pop() || { name: 'home' }; S.ov = null; S.men
 function home() { S.stack = []; S.view = { name: 'home' }; S.ov = null; render(true); }
 
 function top(title, sub, right) {
-  return `<header class="top"><button class="ib" data-act="back" aria-label="뒤로">${ico.back}</button>
-    <h1>${sub ? `<small>${esc(sub)}</small>` : ''}${esc(title)}</h1>${right || '<span style="width:44px"></span>'}</header>`;
+  const bk = S.stack.length ? `<button class="pb" data-act="back" aria-label="뒤로">${px('action_back')}</button>` : '<span class="sp"></span>';
+  return `<header class="top">${bk}<h1 class="sign">${esc(title || '여행')}${sub ? `<small>${esc(sub)}</small>` : ''}</h1>${right || '<span class="sp"></span>'}</header>`;
+}
+/* 아래 탭바: 홈 · 지도 · 기록 · 설정 */
+const TAB_OF = { home: 'home', kr: 'map', sido: 'map', world: 'map', places: 'map', place: 'map', records: 'records', trip: 'records', person: 'records', settings: 'settings', shares: 'settings' };
+function tabbarHtml() {
+  const cur = TAB_OF[S.view.name];
+  if (!cur) return '';
+  const tabs = [['home', '홈', 'tab_home'], ['map', '지도', 'tab_map'], ['records', '기록', 'tab_records']].concat(RO() ? [] : [['settings', '설정', 'tab_settings']]);
+  return `<nav class="tabbar" aria-label="메뉴">${tabs.map(([k, l, i]) => `<button data-act="tab" data-t="${k}"${cur === k ? ' class="on" aria-current="page"' : ''}>${px(i)}${l}</button>`).join('')}</nav>`;
+}
+function mapSeg() {
+  const w = S.view.name === 'world';
+  return `<div class="seg" role="tablist"><button data-act="tab" data-t="kr" role="tab" aria-selected="${!w}"${w ? '' : ' class="on"'}>${px('menu_domestic')}국내</button><button data-act="tab" data-t="world" role="tab" aria-selected="${w}"${w ? ' class="on"' : ''}>${px('menu_overseas')}해외</button></div>`;
 }
 function legend(world) {
   const lab = world ? ['가장 최근', '', '', '오래전'] : ['3개월', '6개월', '1년', '1년 넘음'];
-  return `<div class="legend"><b style="color:var(--ink)">${world ? '최근 다녀온 순서' : '마지막으로 다녀온 때'}</b>${PAL.map((c, i) => `<span><i style="background:${c}"></i>${lab[i]}</span>`).join('')}</div>`;
+  return `<div class="legend"><b style="color:var(--woodd)">${world ? '최근 다녀온 순서' : '마지막으로 다녀온 때'}</b>${PAL.map((c, i) => `<span><i style="background:${c}"></i>${lab[i]}</span>`).join('')}</div>`;
 }
 function tripRow(t) {
-  const p = (t.places || [])[0] || {};
-  const lead = p.k === 'w' ? `<span class="flag" aria-hidden="true">${flag(p.iso)}</span>` : '<span class="tag">국내</span>';
-  const where = (t.places || []).map(areaLabel).join(', ');
-  return `<button class="row" data-act="trip" data-id="${esc(t.id)}">${lead}<span class="t"><small>${esc(range(t))}${where ? ' · ' + esc(where) : ''}</small><b>${esc(t.title)}</b></span>${ico.chev}</button>`;
+  const p = (t.places || [])[0] || {}, c = (t.photos || [])[0];
+  const th = c ? `<img src="${esc(photoUrl(c.thumb || c.id))}" alt="" loading="lazy">` : p.k === 'w' ? `<span style="font-size:34px" aria-hidden="true">${flag(p.iso) || '🌏'}</span>` : px('menu_domestic', 'ic');
+  const where = (t.places || []).map((x) => (x.k === 'w' && x.iso ? flag(x.iso) + ' ' : '') + areaLabel(x)).join(', ');
+  return `<button class="tcard" data-act="trip" data-id="${esc(t.id)}"><span class="th">${th}</span><span class="t"><small>${esc(range(t))} · ${nights(t)}</small><b>${esc(t.title)}</b>${where ? `<small>📍 ${esc(where)}</small>` : ''}</span>${ico.chev}</button>`;
 }
 
 /* ================= 화면: 홈 ================= */
@@ -168,30 +207,37 @@ function vHome() {
   TT.forEach((t) => (t.places || []).forEach((p) => (p.k === 'kr' ? krSet.add(p.sido) : wSet.add(p.region))));
   const recent = TT.slice().sort(byRecent).slice(0, 3);
   const big = LS.get('ft.big') === '1';
-  const corner = RO() ? `<button class="ib" data-act="bigtext" aria-pressed="${big}" style="position:absolute;right:10px;top:12px;z-index:2;width:auto;padding:0 12px;border:1.5px solid var(--ink);font-weight:700;font-size:14px">${big ? '글씨 보통' : '글씨 크게'}</button>`
-    : `<a class="ib" href="#" data-act="go" data-v="settings" aria-label="설정 · 가족" style="position:absolute;right:12px;top:12px;z-index:2">${ico.gear}</a>`;
-  return `${corner}
-  <div class="pad" style="text-align:center;padding-top:34px">
-    <img src="img/mountain.png" alt="" style="width:86px">
-    <h1 style="margin:4px 0 0;font-size:32px;line-height:1.15;letter-spacing:-.5px">우리 가족<br>여행기록</h1>
-    ${RO() ? `<span class="viewtag">보기 전용${S.viewer.name ? ' · ' + esc(S.viewer.name) : ''}</span>` : ''}
-    <div class="stat" style="margin-top:8px"><span>여행 <b>${TT.length}</b></span><span>시·도 <b>${krSet.size}</b>/17</span><span>해외 권역 <b>${wSet.size}</b>/17</span></div>
-    <img src="img/hero.jpg" alt="지도를 함께 보며 웃는 가족 그림" style="width:240px;height:240px;margin-top:4px;-webkit-mask-image:radial-gradient(circle,#000 60%,transparent 72%);mask-image:radial-gradient(circle,#000 60%,transparent 72%)">
+  return `<header class="top" style="position:relative;justify-content:center;min-height:${RO() ? 128 : 120}px;padding-top:14px;flex-direction:column">
+      <h1 class="homesign" style="margin:0">우리 가족 여행기록<small>Family Travel Diary</small></h1>
+      ${RO() ? `<div style="display:flex;align-items:center;gap:8px;margin-top:6px"><span class="viewtag" style="margin:0">보기 전용${S.viewer.name ? ' · ' + esc(S.viewer.name) : ''}</span><button class="btn sm" data-act="bigtext" aria-pressed="${big}" style="min-height:32px;font-size:14px">${big ? '글씨 보통' : '글씨 크게'}</button></div>` : ''}
+    </header>
+  <div class="pad" style="margin-top:12px">
+    <img class="hero" src="img/px/home_main.webp" alt="호숫가 텐트 앞 모닥불에 둘러앉은 우리 가족 그림">
+    <div class="stat" style="margin-top:10px"><span>여행 <b>${TT.length}</b></span><span>시·도 <b>${krSet.size}</b>/17</span><span>해외 권역 <b>${wSet.size}</b>/${REGION_N()}</span></div>
   </div>
+  <nav class="pad" style="display:flex;flex-direction:column;gap:12px;margin-top:16px" aria-label="바로 가기">
+    <button class="menu" data-act="tab" data-t="kr">${ico.kr}<span>국내 여행</span>${ico.chev}</button>
+    <button class="menu" data-act="tab" data-t="world">${ico.globe}<span>해외 여행</span>${ico.chev}</button>
+    <button class="menu" data-act="tab" data-t="records">${ico.pen}<span>여행 기록</span>${ico.chev}</button>
+  </nav>
   ${whoBar()}
   ${onThisDayHtml()}
-  <nav class="pad" style="display:flex;flex-direction:column;gap:12px;margin-top:14px" aria-label="메뉴">
-    <button class="menu" data-act="go" data-v="kr">${ico.kr}<span>국내 여행</span>${ico.chev}</button>
-    <button class="menu" data-act="go" data-v="world">${ico.globe}<span>해외 여행</span>${ico.chev}</button>
-    ${RO() ? '' : `<button class="menu" data-act="new">${ico.pen}<span>여행 기록하기</span>${ico.chev}</button>`}
-  </nav>
   ${connectBar()}
-  <section class="pad sec">${S.trips.length ? `<h2>최근 여행${S.who.length ? ' <span class="mut" style="font-size:13px;font-weight:500">· 고른 사람과 함께</span>' : ''}</h2>${recent.map(tripRow).join('') || '<p class="note">고른 사람이 모두 함께 간 여행이 없어요.</p>'}${TT.some((t) => (t.photos || []).length) ? '<button class="btn" data-act="sspick" style="margin-top:14px">▶ 사진 슬라이드쇼</button>' : ''}` :
-    RO() ? '<div class="empty"><img src="img/empty.png" alt="">아직 공유된 여행이 없어요</div>' : `<div class="card" style="text-align:center"><img src="img/empty.png" alt="" style="width:150px"><p style="margin:6px 0 12px">아직 기록한 여행이 없어요.</p>
-      <button class="btn" data-act="sample">예시 여행으로 둘러보기</button><p class="note">예시는 설정에서 한 번에 지울 수 있어요.</p></div>`}</section>
+  <section class="pad sec">${S.trips.length ? `<h2>최근 여행${S.who.length ? ' <span class="mut" style="font-size:13px;font-family:Noto Sans KR,sans-serif">· 고른 사람과 함께</span>' : ''}</h2>${recent.map(tripRow).join('') || '<p class="note">고른 사람이 모두 함께 간 여행이 없어요.</p>'}${TT.some((t) => (t.photos || []).length) ? `<button class="btn" data-act="sspick" style="margin-top:16px">${px('action_slideshow')}사진 슬라이드쇼</button>` : ''}` :
+    RO() ? `<div class="empty">${px('empty_record')}아직 공유된 여행이 없어요</div>` : `<div class="card" style="text-align:center">${px('empty_record', 'emp')}<p style="margin:6px 0 12px">아직 기록한 여행이 없어요.</p>
+      <button class="btn dark" data-act="new">+ 첫 여행 기록하기</button><button class="btn" data-act="sample" style="margin-top:10px">예시 여행으로 둘러보기</button><p class="note">예시는 설정에서 한 번에 지울 수 있어요.</p></div>`}</section>
   ${backupNag()}
-  <p class="note pad" style="text-align:center;margin-top:20px">${RO() ? (S.viewer.updatedAt ? esc(dot(S.viewer.updatedAt.slice(0, 10))) + ' 기준 · ' : '') + '가족이 보내 준 보기 전용 링크예요' : '저장 위치: ' + esc(S.store ? S.store.label : '저장할 수 없음')}</p>
-  <img src="img/ground.png" alt="" style="display:block;width:100%;margin-top:10px">`;
+  <p class="note pad" style="text-align:center;margin-top:20px">${RO() ? (S.viewer.updatedAt ? esc(dot(S.viewer.updatedAt.slice(0, 10))) + ' 기준 · ' : '') + '가족이 보내 준 보기 전용 링크예요' : '저장 위치: ' + esc(S.store ? S.store.label : '저장할 수 없음')}</p>`;
+}
+/* 여행 기록: 전체 목록 (연도별) */
+function vRecords() {
+  const TT = T().slice().sort(byRecent);
+  let last = '', body = '';
+  TT.forEach((t) => { const y = (t.start || '').slice(0, 4); if (y !== last) { body += `<div class="yr">${esc(y)}년</div>`; last = y; } body += tripRow(t); });
+  return top('여행 기록', TT.length ? '여행 ' + TT.length + '개' : '') + whoBar() + `<div class="pad">
+    ${RO() ? '' : `<div style="margin-top:14px"><button class="btn dark" data-act="new">+ 여행 추가</button></div>`}
+    ${body || `<div class="empty">${px('empty_record')}${S.who.length ? '고른 사람이 모두 함께 간 여행이 없어요' : '아직 기록한 여행이 없어요'}</div>`}
+    ${TT.some((t) => (t.photos || []).length) ? `<button class="btn" data-act="sspick" style="margin-top:18px">${px('action_slideshow')}사진 슬라이드쇼</button>` : ''}</div>`;
 }
 
 function whoBar() {
@@ -200,7 +246,7 @@ function whoBar() {
   const head = S.who.length
     ? `<div class="whoband"><span style="flex:1"><b>${esc(josa(names.join('·'), '와', '과'))}</b> 함께 · 여행 ${T().length}개</span><button class="chip" data-act="whoopen" aria-expanded="${S.whoOpen}">바꾸기</button><button class="chip on" data-act="whoclear">전체 보기</button></div>`
     : `<button class="chip ghost" data-act="whoopen" aria-expanded="${S.whoOpen}">함께 간 사람으로 보기 ${S.whoOpen ? '▴' : '▾'}</button>`;
-  const chips = S.whoOpen ? `<div class="chips" style="margin-top:8px">${S.family.map((f) => { const on = S.who.includes(f.id); return `<button class="chip${on ? ' on' : ''}" data-act="whotoggle" data-id="${esc(f.id)}" aria-pressed="${on}">${esc(f.name)}</button>`; }).join('')}</div><p class="note">여러 명을 고르면 모두 함께 간 여행만 보여요. 지도 색칠도 그 여행들 기준으로 바뀌어요.</p>` : '';
+  const chips = S.whoOpen ? `<div class="chips" style="margin-top:8px">${S.family.map((f) => { const on = S.who.includes(f.id); return `<button class="chip${on ? ' on' : ''}" data-act="whotoggle" data-id="${esc(f.id)}" aria-pressed="${on}">${avatar(f, 24)}${esc(f.name)}</button>`; }).join('')}</div><p class="note">여러 명을 고르면 모두 함께 간 여행만 보여요. 지도 색칠도 그 여행들 기준으로 바뀌어요.</p>` : '';
   return `<div class="pad" style="margin-top:12px">${head}${chips}</div>`;
 }
 function onThisDay() {
@@ -248,31 +294,57 @@ function krStats() {
 }
 const fillOf = (st) => (st && st.last ? PAL[bucket(st.last)] : PAPER);
 
+/* ================= 도트 지도 그리기 ================= */
+/* 실제 경계 지도를 작은 캔버스에 칠한 뒤 크게 늘려 도트처럼 보이게 한다. 누르는 영역은 위에 투명한 지도로 따로 둔다 */
+let PIXSRC = {}, pixSeq = 0;
+const PIXIMG = new Map();
+function pixMap(art, w, h, k) {
+  const id = 'p' + (++pixSeq); PIXSRC[id] = { art, w, h, k };
+  return `<svg class="art" viewBox="0 0 ${w} ${h}" aria-hidden="true">${art}</svg><canvas class="pix" data-pix="${id}" width="${Math.round(w * k)}" height="${Math.round(h * k)}" aria-hidden="true"></canvas>`;
+}
+function drawPix() {
+  document.querySelectorAll('canvas[data-pix]').forEach((cv) => {
+    const src = PIXSRC[cv.dataset.pix]; if (!src) return;
+    const key = src.k + '|' + src.art;
+    const draw = (img) => { const c = cv.getContext('2d'); c.imageSmoothingEnabled = false; c.clearRect(0, 0, cv.width, cv.height); c.drawImage(img, 0, 0, cv.width, cv.height); cv.parentNode.classList.add('pixed'); };
+    const hit = PIXIMG.get(key);
+    if (hit) { draw(hit); return; }
+    const img = new Image();
+    img.onload = () => { PIXIMG.set(key, img); if (PIXIMG.size > 24) PIXIMG.delete(PIXIMG.keys().next().value); if (cv.isConnected) draw(img); };
+    img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${src.w} ${src.h}" width="${cv.width}" height="${cv.height}" shape-rendering="crispEdges">${src.art}</svg>`);
+  });
+}
+const selLine = (d, w) => `<path d="${d}" fill="none" stroke="${BORDER}" stroke-width="${w * 2}" stroke-linejoin="round" pointer-events="none"/><path d="${d}" fill="none" stroke="#FFD84A" stroke-width="${w}" stroke-linejoin="round" pointer-events="none"/>`;
+const flagAt = (x, y, s) => `<image href="img/px/map_visited.png" x="${(x - s * 0.28).toFixed(1)}" y="${(y - s * 0.9).toFixed(1)}" width="${s}" height="${s}" pointer-events="none"/>`;
+
 /* ================= 화면: 국내 ================= */
 function vKr() {
   const K = S.kr.sido, st = krStats().sido, sel = S.sel.kr;
   const visited = Object.keys(st).length;
-  const paths = K.items.map((i) => `<path class="r" data-act="selkr" data-k="${i.code}" d="${i.d}" fill="${fillOf(st[i.code])}" stroke="${fillOf(st[i.code])}" stroke-width="0.6"><title>${esc(i.name)}</title></path>`).join('');
+  const art = K.items.map((i) => { const f = fillOf(st[i.code]); return `<path d="${i.d}" fill="${f}" stroke="${f}" stroke-width="1"/>`; }).join('') + `<path d="${K.borders}" fill="none" stroke="${BORDER}" stroke-width="1.7" stroke-linejoin="round"/>`;
+  const hit = K.items.map((i) => `<path class="r" data-act="selkr" data-k="${i.code}" d="${i.d}" fill="#000" fill-opacity="0"><title>${esc(i.name)}</title></path>`).join('');
   const s = sel && sidoBy(sel);
-  const outline = s ? `<path d="${s.o}" fill="none" stroke="#2A2A2A" stroke-width="3" stroke-linejoin="round" pointer-events="none"/>` : '';
-  const chips = Object.entries(METRO).map(([c, [x, y]]) => `<button class="mlab${sel === c ? ' on' : ''}" style="left:${(x / K.w * 100).toFixed(2)}%;top:${(y / K.h * 100).toFixed(2)}%" data-act="selkr" data-k="${c}" aria-label="${esc(sidoBy(c).name)}">${esc(sidoBy(c).short)}</button>`).join('');
+  const flags = K.items.filter((i) => st[i.code] && !isMetro(i.code) && i.f).map((i) => flagAt(i.f[0], i.f[1], 20)).join('');
+  const chips = Object.entries(METRO).map(([c, [x, y]]) => `<button class="mlab${sel === c ? ' on' : st[c] ? ' vis' : ''}" style="left:${(x / K.w * 100).toFixed(2)}%;top:${(y / K.h * 100).toFixed(2)}%" data-act="selkr" data-k="${c}" aria-label="${esc(sidoBy(c).name)}">${esc(sidoBy(c).short)}</button>`).join('');
   let card = '<p class="note">지도에서 도를 누르세요. 특별·광역시는 이름표를 누르면 돼요.</p>';
   if (s) {
     const ts = tripsIn((p) => p.k === 'kr' && p.sido === sel);
     const pl = PL().filter((p) => p.area && p.area.k === 'kr' && p.area.sido === sel).length;
     card = `<div class="card"><div style="display:flex;align-items:baseline;gap:8px"><h2 style="margin:0;flex:1">${esc(s.name)}</h2><span class="mut" style="font-size:13px">여행 ${ts.length}번</span></div>
       ${ts.slice(0, 3).map(tripRow).join('') || '<p class="note">아직 이곳 여행 기록이 없어요.</p>'}
-      <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+      <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap">
         ${isMetro(sel) ? '' : `<button class="btn sm dark" data-act="sido" data-k="${sel}">시·군 지도 ${ico.chev}</button>`}
         <button class="btn sm" data-act="places" data-a="${esc('kr|' + sel + '|')}">장소 ${pl}곳</button>
         ${RO() ? '' : `<button class="btn sm" data-act="new" data-a="${esc('kr|' + sel + '|')}">+ 기록</button>`}
       </div></div>`;
   }
-  return top('국내 여행', '', `<span style="width:44px;font-size:12px;font-weight:700;text-align:center">${visited}/17</span>`) + whoBar() +
-    `<div class="pad"><div class="mapbox" style="max-width:${K.w}px">
-      <svg viewBox="0 0 ${K.w} ${K.h}" role="img" aria-label="대한민국 시·도 지도">${paths}<path d="${K.borders}" fill="none" stroke="#2A2A2A" stroke-width="1.1" stroke-linejoin="round" pointer-events="none"/>${outline}</svg>
-      <img src="img/lighthouse.png" alt="" style="position:absolute;right:0;bottom:4px;width:62px;pointer-events:none">
-      ${chips}</div>${legend(false)}${card}</div>`;
+  return top('국내 여행') + mapSeg() + whoBar() +
+    `<div class="pad"><div class="mapbox" style="max-width:${K.w + 6}px">${pixMap(art, K.w, K.h, 0.6)}
+      <svg class="hit" viewBox="0 0 ${K.w} ${K.h}" role="img" aria-label="대한민국 시·도 지도">${hit}${s ? selLine(s.o, 2.4) : ''}${flags}</svg>
+      <img class="mdeco" src="img/px/boat.png" alt="" style="left:4%;bottom:22%;width:17%">
+      <img class="mdeco" src="img/px/lighthouse.png" alt="" style="right:3%;bottom:3%;width:16%">
+      ${chips}
+      <span class="badge" style="position:absolute;right:8px;top:8px">${px('map_visited')}${visited} / 17</span></div>${legend(false)}${card}</div>`;
 }
 
 /* ================= 화면: 도 → 시·군 ================= */
@@ -280,10 +352,10 @@ function vSido() {
   const code = S.view.code, G = S.kr.sigun[code], st = krStats().sigun;
   const sel = S.sel.sido[code];
   const fs = G.items.length > 25 ? 9 : 10.5;
-  const paths = G.items.map((i, n) => { const f = fillOf(st[code + '|' + i.name]); return `<path class="r" data-act="selsg" data-n="${n}" d="${i.d}" fill="${f}" stroke="${f}" stroke-width="0.6"><title>${esc(i.name)}</title></path>`; }).join('');
-  const labels = G.items.map((i) => `<text x="${i.cx}" y="${i.cy}" text-anchor="middle" dominant-baseline="middle" font-size="${fs}" font-weight="700" fill="#2A2A2A" stroke="#FBFAF6" stroke-width="3" paint-order="stroke" pointer-events="none">${esc(i.name.replace(/(시|군)$/, ''))}</text>`).join('');
+  const art = G.items.map((i) => { const f = fillOf(st[code + '|' + i.name]); return `<path d="${i.d}" fill="${f}" stroke="${f}" stroke-width="1"/>`; }).join('') + `<path d="${G.borders}" fill="none" stroke="${BORDER}" stroke-width="2" stroke-linejoin="round"/>`;
+  const hit = G.items.map((i, n) => `<path class="r" data-act="selsg" data-n="${n}" d="${i.d}" fill="#000" fill-opacity="0"><title>${esc(i.name)}</title></path>`).join('');
+  const labels = G.items.map((i) => `<text x="${i.cx}" y="${i.cy}" text-anchor="middle" dominant-baseline="middle" font-size="${fs}" font-family="Jua, sans-serif" fill="${BORDER}" stroke="#FFFBF1" stroke-width="3" paint-order="stroke" pointer-events="none">${esc(i.name.replace(/(시|군)$/, ''))}</text>`).join('');
   const si = sel != null ? G.items[sel] : null;
-  const outline = si ? `<path d="${si.o}" fill="none" stroke="#2A2A2A" stroke-width="3" stroke-linejoin="round" pointer-events="none"/>` : '';
   const visited = G.items.filter((i) => st[code + '|' + i.name]).length;
   let card = '<p class="note">지도에서 시·군을 누르세요.</p>';
   if (si) {
@@ -292,10 +364,12 @@ function vSido() {
     const pl = PL().filter((p) => p.area && areaKey(p.area) === a).length;
     card = `<div class="card"><div style="display:flex;align-items:baseline;gap:8px"><h2 style="margin:0;flex:1">${esc(si.name)}</h2><span class="mut" style="font-size:13px">여행 ${ts.length}번</span></div>
       ${ts.map(tripRow).join('') || '<p class="note">아직 이곳 여행 기록이 없어요.</p>'}
-      <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap"><button class="btn sm dark" data-act="places" data-a="${esc(a)}">장소 모아보기 · ${pl}곳</button>${RO() ? '' : `<button class="btn sm" data-act="new" data-a="${esc(a)}">+ 기록</button>`}</div></div>`;
+      <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap"><button class="btn sm dark" data-act="places" data-a="${esc(a)}">장소 모아보기 · ${pl}곳</button>${RO() ? '' : `<button class="btn sm" data-act="new" data-a="${esc(a)}">+ 기록</button>`}</div></div>`;
   }
-  return top(G.name, '국내 여행', `<span style="width:44px;font-size:12px;font-weight:700;text-align:center">${visited}/${G.items.length}</span>`) + whoBar() +
-    `<div class="pad"><div class="mapbox" style="max-width:${G.w}px"><svg viewBox="0 0 ${G.w} ${G.h}" role="img" aria-label="${esc(G.name)} 시·군 지도">${paths}<path d="${G.borders}" fill="none" stroke="#2A2A2A" stroke-width="1" stroke-linejoin="round" pointer-events="none"/>${outline}${labels}</svg></div>${legend(false)}${card}</div>`;
+  return top(G.name, '국내 여행') + whoBar() +
+    `<div class="pad"><div class="mapbox" style="max-width:${G.w + 6}px">${pixMap(art, G.w, G.h, 0.6)}
+      <svg class="hit" viewBox="0 0 ${G.w} ${G.h}" role="img" aria-label="${esc(G.name)} 시·군 지도">${hit}${si ? selLine(si.o, 2.2) : ''}${labels}</svg>
+      <span class="badge" style="position:absolute;right:8px;top:8px">${px('map_visited')}${visited} / ${G.items.length}</span></div>${legend(false)}${card}</div>`;
 }
 
 /* ================= 화면: 해외 ================= */
@@ -305,33 +379,53 @@ function worldStats() {
   const ranked = Object.keys(r).sort((a, b) => r[b].last.localeCompare(r[a].last));
   return { r, color: (name) => { const i = ranked.indexOf(name); return i < 0 ? PAPER : PAL[Math.min(i, 3)]; } };
 }
+function countryStats() {
+  const m = {};
+  T().forEach((t) => (t.places || []).forEach((p) => {
+    if (p.k !== 'w') return;
+    const key = p.country ? 'c|' + p.country : 'r|' + p.region;
+    const a = m[key] || (m[key] = { name: p.country || p.region, country: p.country || '', iso: p.iso, region: p.region, n: 0, last: '', seen: {} });
+    if (!a.seen[t.id]) { a.seen[t.id] = 1; a.n++; }
+    if (tripEnd(t) > a.last) a.last = tripEnd(t);
+  }));
+  return Object.values(m).sort((a, b) => b.n - a.n || b.last.localeCompare(a.last));
+}
 function vWorld() {
-  const W = S.world, ws = worldStats(), sel = S.sel.world, z = S.z;
-  const paths = W.items.map((i) => i.name === '한국' ? `<path d="${i.d}" fill="${PAPER}"/>` :
-    `<path class="r" data-act="selw" data-k="${esc(i.name)}" d="${i.d}" fill="${ws.color(i.name)}" stroke="${ws.color(i.name)}" stroke-width="0.4"><title>${esc(i.name)}</title></path>`).join('');
-  const markTo = { '괌·사이판': '태평양 섬', '하와이': '북미', '몰디브': '남아시아', '피지': '태평양 섬' };
-  const marks = Object.entries(W.marks).filter(([n]) => markTo[n]).map(([n, [x, y]]) => `<circle class="r" data-act="selw" data-k="${markTo[n]}" cx="${x}" cy="${y}" r="3.2" fill="${PAPER}" stroke="#2A2A2A" stroke-width="1"><title>${n}</title></circle>`).join('');
+  const W = S.world, ws = worldStats(), sel = S.sel.world, z = S.z, selC = sel && S.sel.country;
+  const art = W.items.map((i) => { const f = i.name === '한국' ? '#E9DFC8' : ws.color(i.name); return `<path d="${i.d}" fill="${f}" stroke="${f}" stroke-width="0.6"/>`; }).join('') + `<path d="${W.borders}" fill="none" stroke="${BORDER}" stroke-width="1.2" stroke-linejoin="round"/>`;
+  const hit = W.items.filter((i) => i.name !== '한국').map((i) => `<path class="r" data-act="selw" data-k="${esc(i.name)}" d="${i.d}" fill="#000" fill-opacity="0"><title>${esc(i.name)}</title></path>`).join('');
+  const markTo = { '괌·사이판': '태평양 섬', '하와이': '북미', '몰디브': '남아시아', '피지': '태평양 섬', '대만': '대만' };
+  const marks = Object.entries(W.marks).filter(([n]) => markTo[n]).map(([n, [x, y]]) => `<circle class="r" data-act="selw" data-k="${markTo[n]}" cx="${x}" cy="${y}" r="3.2" fill="${ws.r[markTo[n]] ? PAL[1] : PAPER}" stroke="${BORDER}" stroke-width="1"><title>${n}</title></circle>`).join('');
+  const flags = W.items.filter((i) => i.name !== '한국' && ws.r[i.name] && i.f).map((i) => flagAt(i.f[0], i.f[1], 11)).join('');
   const si = sel && W.items.find((i) => i.name === sel);
-  const outline = si ? `<path d="${si.o}" fill="none" stroke="#2A2A2A" stroke-width="2" stroke-linejoin="round" pointer-events="none"/>` : '';
-  let card = '<p class="note">지도에서 권역을 누르세요. 오른쪽 위 목록 버튼으로도 고를 수 있어요.</p>';
+  let card = '<p class="note">지도에서 권역을 누르세요. 오른쪽 위 목록 버튼이나 아래 나라 목록으로도 고를 수 있어요.</p>';
   if (sel) {
-    const ts = tripsIn((p) => p.k === 'w' && p.region === sel);
+    const ts = tripsIn((p) => p.k === 'w' && p.region === sel && (!selC || p.country === selC));
     const a = 'w|' + sel + '|';
-    const pl = PL().filter((p) => p.area && areaKey(p.area) === a).length;
-    card = `<div class="card"><div style="display:flex;align-items:baseline;gap:8px"><h2 style="margin:0;flex:1">${esc(sel)}</h2><span class="mut" style="font-size:13px">여행 ${ts.length}번</span></div>
-      ${ts.map(tripRow).join('') || '<div class="empty"><img src="img/empty.png" alt="">아직 안 가 본 곳이에요</div>'}
-      <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap"><button class="btn sm dark" data-act="places" data-a="${esc(a)}">장소 모아보기 · ${pl}곳</button>${RO() ? '' : `<button class="btn sm" data-act="new" data-a="${esc(a)}">+ 기록</button>`}</div></div>`;
+    const pl = PL().filter((p) => p.area && areaKey(p.area) === a && (!selC || p.area.country === selC)).length;
+    const c = selC && window.COUNTRIES.find((x) => x[0] === selC);
+    card = `<div class="card"><div style="display:flex;align-items:baseline;gap:8px"><h2 style="margin:0;flex:1">${c ? flag(c[1]) + ' ' : ''}${esc(selC || sel)}</h2><span class="mut" style="font-size:13px">${selC ? esc(sel) + ' · ' : ''}여행 ${ts.length}번</span></div>
+      ${ts.map(tripRow).join('') || `<div class="empty">${px('empty_record')}아직 안 가 본 곳이에요</div>`}
+      <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap"><button class="btn sm dark" data-act="places" data-a="${esc(a)}">장소 모아보기 · ${pl}곳</button>${RO() ? '' : `<button class="btn sm" data-act="new" data-a="${esc(a)}">+ 기록</button>`}</div></div>`;
   }
+  const cs = countryStats();
+  const legacy = T().filter((t) => (t.places || []).some((p) => p.k === 'w' && p.region === '동아시아')).length;
   const right = `<button class="ib" data-act="menu" aria-label="권역 목록으로 고르기">${ico.list}</button>`;
-  return top('해외 여행', Object.keys(ws.r).length + ' / 17 권역', right) + whoBar() +
-    `<div class="pad"><div style="position:relative"><div class="wbox" id="wbox"><svg id="wsvg" viewBox="0 0 ${W.w} ${W.h}" style="width:${Math.round(W.w * z * 1.05)}px;height:auto;display:block" role="img" aria-label="세계 권역 지도">${paths}<path d="${W.borders}" fill="none" stroke="#2A2A2A" stroke-width="0.7" stroke-linejoin="round" pointer-events="none"/>${outline}${marks}</svg></div>
+  return top('해외 여행', Object.keys(ws.r).filter((r) => r !== '동아시아').length + ' / ' + REGION_N() + ' 권역', right) + mapSeg() + whoBar() +
+    `<div class="pad"><div style="position:relative;margin-top:8px"><div class="wbox" id="wbox"><div class="wmap" style="width:${Math.round(W.w * z * 1.05)}px">${pixMap(art, W.w, W.h, 0.8)}
+      <svg class="hit" viewBox="0 0 ${W.w} ${W.h}" role="img" aria-label="세계 권역 지도">${hit}${si ? selLine(si.o, 1.4) : ''}${marks}${flags}</svg></div></div>
+      <img class="mdeco" src="img/px/airplane.png" alt="" style="left:10px;top:8px;width:64px">
       <div class="zoom"><button data-act="zoom" data-f="1.35" aria-label="확대">+</button><button data-act="zoom" data-f="0.74" aria-label="축소">−</button></div></div>
-      ${legend(true)}${card}</div>`;
+      ${legend(true)}
+      ${legacy ? `<div class="card" style="border-style:dashed"><b>나라를 고르지 않은 '동아시아' 여행이 ${legacy}개 있어요</b><p class="note" style="margin:4px 0 0">동아시아가 일본, 중국, 대만으로 나뉘었어요. 여행 고치기에서 여행지를 다시 골라 주세요.</p></div>` : ''}
+      ${card}
+      ${cs.length ? `<section class="sec"><h2>다녀온 나라</h2>${cs.map((c) => `<button class="row" data-act="selc" data-k="${esc(c.region)}" data-c="${esc(c.country)}"><span class="flag" aria-hidden="true">${flag(c.iso) || '🌏'}</span><span class="t"><b>${esc(c.name)}</b><small>${esc(c.region)} · 최근 ${esc(dot(c.last.slice(0, 7)))}</small></span><span class="tf" style="font-size:18px;color:var(--woodd)">${c.n}회</span>${ico.chev}</button>`).join('')}</section>` : ''}
+    </div>`;
 }
 function drawerHtml() {
   const ws = worldStats();
   return `<button class="scrim" data-act="menuclose" aria-label="목록 닫기"></button><aside class="drawer" aria-label="권역 목록">
-    <div style="display:flex;align-items:center"><h2 style="flex:1;margin:0">권역으로 고르기</h2><button class="ib" data-act="menuclose" aria-label="닫기">${ico.close}</button></div>
+    <div style="display:flex;align-items:center"><h2 style="flex:1;margin:0">권역으로 고르기</h2><button class="ib plain" data-act="menuclose" aria-label="닫기">${ico.close}</button></div>
     ${Object.entries(window.REGIONS).map(([c, rs]) => `<p class="note" style="font-weight:700;margin:12px 0 2px">${c}</p>` + rs.map((r) => {
       const st = ws.r[r];
       return `<button class="opt${S.sel.world === r ? ' on' : ''}" data-act="selw" data-k="${esc(r)}" data-close="1"><i style="background:${ws.color(r)}"></i><span style="flex:1">${esc(r)}</span><span class="mut" style="font-size:12px">${st ? dot(st.last.slice(0, 7)) : ''}</span></button>`;
@@ -346,28 +440,29 @@ function vTrip() {
   const fam = famOf(t);
   const pl = S.places.flatMap((p) => p.visits.filter((v) => v.tripId === t.id).map((v) => ({ p, v })));
   const right = RO() ? '' : `<button class="ib" data-act="share" aria-label="공유 링크">${ico.share}</button><button class="ib" data-act="edit" data-id="${esc(t.id)}" aria-label="수정">${ico.edit}</button>`;
-  return top('', '', right) + `
-  <div class="polar"><img class="tape" src="img/tape.png" alt=""><div class="pic">${cover ? bigImg(cover, 'alt="대표 사진" data-act="lb" data-scope="trip" data-i="0"') : '<span class="mut" style="font-size:13px">사진이 없어요</span>'}</div></div>
+  const tapes = ['tape_yellow', 'tape_blue', 'tape_pink'];
+  return top('여행 상세', '', right) + `
+  <div class="polar"><img class="tape" src="img/px/${tapes[(t.id || '').length % 3]}.png" alt=""><div class="pic">${cover ? bigImg(cover, 'alt="대표 사진" data-act="lb" data-scope="trip" data-i="0"') : '<img src="img/px/input_camera.png" alt="" style="width:64px;height:64px;object-fit:contain"><span class="mut" style="font-size:14px;margin-left:8px">사진이 없어요</span>'}</div></div>
   <div class="pad" style="margin-top:20px">
-    <h1 style="margin:0;font-size:28px;line-height:1.2;letter-spacing:-.4px">${esc(t.title)}</h1>
-    <p style="margin:6px 0 0;font-size:15px">${esc(range(t))} · ${nights(t)}</p>
-    <div class="chips" style="margin-top:8px">${(t.places || []).map((p) => `<span class="chip">${p.k === 'w' ? flag(p.iso) + ' ' : ''}${esc(areaLabel(p))}</span>`).join('')}</div>
-    ${fam.length ? `<div class="chips" style="margin-top:8px" aria-label="함께 간 가족">${fam.map((f) => { const a = ageAt(f, t); return `<button class="chip on" data-act="person" data-id="${esc(f.id)}" aria-label="${esc(f.name)} 여행 연표 보기">${esc(f.name)}${a != null ? ' ' + a + '살' : ''}</button>`; }).join('')}</div>` : ''}
-    ${t.memo ? `<p style="white-space:pre-wrap;margin:16px 0 0">${esc(t.memo)}</p>` : ''}
-    ${(t.photos || []).length ? `<section class="sec"><div style="display:flex;align-items:center;gap:8px;margin-bottom:6px"><h2 style="flex:1;margin:0">사진 <span class="mut" style="font-weight:500">${t.photos.length}장</span></h2><button class="btn sm" data-act="ssplay" data-trip="${esc(t.id)}">▶ 슬라이드쇼</button></div><div class="grid4">${t.photos.map((p, i) => `<button class="ph" data-act="lb" data-scope="trip" data-i="${i}" aria-label="사진 ${i + 1} 크게 보기"><img src="${esc(photoUrl(p.thumb || p.id))}" alt="" loading="lazy"></button>`).join('')}</div></section>` : ''}
-    <section class="sec"><div style="display:flex;align-items:center"><h2 style="flex:1;margin:0">다녀온 장소 <span class="mut" style="font-weight:500">${pl.length}곳</span></h2>${RO() ? '' : `<button class="btn sm" data-act="visitadd" data-trip="${esc(t.id)}">+ 장소</button>`}</div>
+    <h1 style="margin:0;font-size:28px;line-height:1.2;color:var(--woodd)">${esc(t.title)}</h1>
+    <p class="meta">${px('input_calendar')}${esc(range(t))} · ${nights(t)}</p>
+    <p class="meta" style="align-items:flex-start">${px('input_pin')}<span>${(t.places || []).map((p) => (p.k === 'w' ? flag(p.iso) + ' ' : '') + esc(areaLabel(p) || p.region)).join(', ')}</span></p>
+    ${fam.length ? `<div class="chips" style="margin-top:10px" aria-label="함께 간 가족">${fam.map((f) => { const a = ageAt(f, t); return `<button class="chip on" data-act="person" data-id="${esc(f.id)}" aria-label="${esc(f.name)} 여행 연표 보기">${avatar(f, 24)}${esc(f.name)}${a != null ? ' ' + a + '살' : ''}</button>`; }).join('')}</div>` : ''}
+    ${t.memo ? `<section class="sec"><div class="lab">${px('input_memo')}여행 이야기</div><div class="story">${esc(t.memo)}</div></section>` : ''}
+    ${(t.photos || []).length ? `<section class="sec"><div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><div class="lab" style="flex:1;margin:0">${px('input_camera')}여행 사진 <span class="mut" style="font-size:14px">${t.photos.length}장</span></div><button class="btn sm" data-act="ssplay" data-trip="${esc(t.id)}">${px('action_slideshow')}슬라이드쇼</button></div><div class="grid4">${t.photos.map((p, i) => `<button class="ph" data-act="lb" data-scope="trip" data-i="${i}" aria-label="사진 ${i + 1} 크게 보기"><img src="${esc(photoUrl(p.thumb || p.id))}" alt="" loading="lazy"></button>`).join('')}</div></section>` : ''}
+    <section class="sec"><div style="display:flex;align-items:center"><div class="lab" style="flex:1;margin:0">${px('map_selected')}다녀온 장소 <span class="mut" style="font-size:14px">${pl.length}곳</span></div>${RO() ? '' : `<button class="btn sm" data-act="visitadd" data-trip="${esc(t.id)}">+ 장소</button>`}</div>
       ${pl.map(({ p, v }) => visitRowShort(p, v)).join('') || (RO() ? '<p class="note">등록된 장소가 없어요.</p>' : '<p class="note">식당, 카페, 명소 같은 장소를 남겨 두면 지역별로 모아 볼 수 있어요.</p>')}</section>
-    ${RO() ? '' : `<div style="margin-top:28px"><button class="btn" data-act="deltrip" data-id="${esc(t.id)}" style="border-style:dashed">이 여행 지우기</button></div>`}
+    ${RO() ? '' : `<div style="margin-top:28px"><button class="btn" data-act="deltrip" data-id="${esc(t.id)}" style="border-style:dashed">${px('action_delete')}이 여행 지우기</button></div>`}
   </div>`;
 }
 function placeRow(p) {
   const st = placeStats(p);
   const gone = p.closed && p.closed.kind;
-  return `<button class="row${gone ? ' gone' : ''}" data-act="place" data-id="${esc(p.id)}"><span class="tag">${esc(p.type)}</span><span class="t"><b>${esc(p.name)}${gone ? `<span class="gonetag">${esc(gone)}</span>` : ''}</b><small>${p.address ? esc(p.address) + ' · ' : ''}${st.avg ? '<span style="color:var(--c0)">★ ' + st.avg.toFixed(1) + '</span> · ' : ''}방문 ${st.n}번${st.last ? ' · 최근 ' + esc(dot(st.last)) : ''}</small></span>${ico.chev}</button>`;
+  return `<button class="row${gone ? ' gone' : ''}" data-act="place" data-id="${esc(p.id)}">${typeIco(p.type)}<span class="t"><b>${esc(p.name)}${gone ? `<span class="gonetag">${esc(gone)}</span>` : ''}</b><small>${p.address ? esc(p.address) + ' · ' : ''}${st.avg ? '<span style="color:var(--c0)">★ ' + st.avg.toFixed(1) + '</span> · ' : ''}방문 ${st.n}번${st.last ? ' · 최근 ' + esc(dot(st.last)) : ''}</small></span>${ico.chev}</button>`;
 }
 function visitRowShort(p, v) {
   const gone = p.closed && p.closed.kind;
-  return `<button class="row${gone ? ' gone' : ''}" data-act="place" data-id="${esc(p.id)}"><span class="tag">${esc(p.type)}</span><span class="t"><b>${esc(p.name)}${gone ? `<span class="gonetag">${esc(gone)}</span>` : ''}</b><small><span style="color:var(--c0)">${v.rating ? starText(v.rating) : ''}</span>${v.rating && v.memo ? ' · ' : ''}${esc(v.memo || '')}</small></span>${ico.chev}</button>`;
+  return `<button class="row${gone ? ' gone' : ''}" data-act="place" data-id="${esc(p.id)}">${typeIco(p.type)}<span class="t"><b>${esc(p.name)}${gone ? `<span class="gonetag">${esc(gone)}</span>` : ''}</b><small><span style="color:var(--c0)">${v.rating ? starText(v.rating) : ''}</span>${v.rating && v.memo ? ' · ' : ''}${esc(v.memo || '')}</small></span>${ico.chev}</button>`;
 }
 
 /* ================= 화면: 장소 하나 (방문 기록) ================= */
@@ -378,7 +473,7 @@ function vPlace() {
   const vs = p.visits.slice().sort((a, b) => b.date.localeCompare(a.date));
   const gone = closedText(p);
   return top(p.name, areaLabel(p.area) || p.area.region, RO() ? '' : `<button class="ib" data-act="placeedit" data-id="${esc(p.id)}" aria-label="장소 정보 고치기">${ico.edit}</button>`) + `<div class="pad">
-    <div style="display:flex;align-items:center;gap:10px;margin-top:6px"><span class="tag">${esc(p.type)}</span>${gone ? `<span class="gonetag" style="margin:0">${esc(p.closed.kind)}</span>` : ''}
+    <div style="display:flex;align-items:center;gap:10px;margin-top:6px">${typeIco(p.type)}<b class="tf" style="font-size:16px;color:var(--woodd)">${esc(p.type)}</b>${gone ? `<span class="gonetag" style="margin:0">${esc(p.closed.kind)}</span>` : ''}
       <span style="font-size:20px;color:var(--c0);font-weight:700">${st.avg ? '★ ' + st.avg.toFixed(1) : ''}</span><span class="mut">방문 ${st.n}번</span></div>
     ${gone ? `<div class="card" style="border-style:dashed;padding:10px 14px"><b>${esc(gone)}</b>${p.closed.note ? `<p class="mut" style="margin:2px 0 0;font-size:14px">${esc(p.closed.note)}</p>` : ''}</div>` : ''}
     ${p.address ? `<p style="margin:12px 0 0;font-size:15px">${esc(p.address)}</p>` : ''}
@@ -408,7 +503,7 @@ function vPlaces() {
       const n = t === '전체' ? all.length : all.filter((p) => p.type === t).length;
       return `<button class="chip${f === t ? ' on' : ''}" style="flex:none" data-act="filter" data-t="${t}" aria-pressed="${f === t}">${t} ${n}</button>`;
     }).join('')}</div>
-    ${list.map(placeRow).join('') || '<div class="empty"><img src="img/empty.png" alt="">아직 등록한 장소가 없어요</div>'}
+    ${list.map(placeRow).join('') || '<div class="empty"><img src="img/px/empty_record.png" alt="">아직 등록한 장소가 없어요</div>'}
     ${RO() ? '' : `<div style="margin-top:18px"><button class="btn dark" data-act="visitadd" data-a="${esc(a)}">+ 장소 등록</button></div>`}</div>`;
 }
 
@@ -429,19 +524,22 @@ function vEdit() {
   const linked = S.places.flatMap((p) => p.visits.filter((v) => d.id && v.tripId === d.id).map((v) => ({ name: p.name, type: p.type, area: p.area, rating: v.rating })))
     .concat((d.pendingVisits || []).map((x) => { const p = x.placeId && S.places.find((y) => y.id === x.placeId); return { name: p ? p.name : x.newPlace.name, type: p ? p.type : x.newPlace.type, area: p ? p.area : x.newPlace.area, rating: x.visit.rating }; }));
   const max = photoMax(d.start, d.end), over = d.photos.length > max;
-  return top(d.id ? '여행 고치기' : '여행 기록하기', '', `<button class="ib" data-act="save" aria-label="저장" style="width:auto;padding:0 10px;font-weight:700">저장</button>`) + `<form class="pad" id="ef" onsubmit="return false">
-    <section class="sec" style="margin-top:8px"><div style="display:flex;align-items:baseline"><label class="f" style="flex:1">사진 <span class="mut" style="font-weight:500">${d.photos.length} / ${max}장</span></label>${n > 1 ? `<button type="button" class="btn sm${d.reorder ? ' dark' : ''}" data-act="phorder">${d.reorder ? '완료' : '순서 바꾸기'}</button>` : ''}</div>
-      <p class="note" style="margin:0 0 8px${over ? ';color:#A33;font-weight:700' : ''}">${over ? '사진이 ' + (d.photos.length - max) + '장 많아요. 빼야 저장할 수 있어요. ' : ''}${d.reorder ? '사진을 끌어서 옮기거나 ◀ ▶를 누르세요. 맨 앞 사진이 대표 사진이에요.' : `이 여행은 ${tripDays(d.start, d.end)}일이라 최대 ${max}장 (당일 하루 ${RULE.shortPerDay}장, 1박 이상 하루 ${RULE.perDay}장) · 사진을 누르면 대표 사진이 돼요`}</p>
-      <div class="grid4${d.reorder ? ' reorder' : ''}">${!d.reorder && d.photos.length < max ? `<label class="ph add" for="fileIn">${ico.plus}여러 장 추가</label>` : ''}${ph}</div>
+  return top(d.id ? '여행 고치기' : '여행 등록', '', `<button class="ib tf" data-act="save" style="width:auto;padding:0 12px;font-size:17px;color:var(--woodd)">저장</button>`) + `<img src="img/px/register_scene.webp" alt="" style="display:block;width:100%">
+    <form class="pad" id="ef" onsubmit="return false"><div class="card" style="margin-top:-6px">
+    <section><div class="lab"><label for="tt" style="display:flex;align-items:center;gap:8px">${px('input_flag')}여행 제목</label></div><input id="tt" class="inp" data-bind="title" value="${esc(d.title)}" placeholder="예: 제주도 가족 여행" maxlength="60"></section>
+    <section class="sec"><div class="lab">${px('input_calendar')}여행 일정</div><div style="display:grid;grid-template-columns:1fr auto 1fr;gap:6px;align-items:center"><input id="ts" type="date" class="inp" data-bind="start" value="${esc(d.start)}" aria-label="출발"><span class="tf" style="color:var(--woodd)">~</span><input id="te" type="date" class="inp" data-bind="end" value="${esc(d.end)}" aria-label="도착"></div><p class="note">${nights({ start: d.start, end: d.end })}</p></section>
+    <section class="sec"><div class="lab">${px('input_pin')}여행 지역</div><div class="chips">${d.places.map((p, i) => `<span class="chip">${p.k === 'w' ? flag(p.iso) + ' ' : ''}${esc(areaLabel(p) || p.region)}<button type="button" class="ib plain" style="width:28px;height:28px" data-act="rmplace" data-i="${i}" aria-label="여행지 빼기">×</button></span>`).join('')}<button type="button" class="chip ghost" data-act="pick">+ 여행지 추가</button></div></section>
+    <section class="sec"><div style="display:flex;align-items:center;gap:8px"><div class="lab" style="flex:1;margin:0">${px('input_camera')}사진 추가</div><span class="tf" style="color:var(--woodd)">${d.photos.length} / ${max}장</span>${n > 1 ? `<button type="button" class="btn sm${d.reorder ? ' dark' : ''}" data-act="phorder">${d.reorder ? '완료' : '순서 바꾸기'}</button>` : ''}</div>
+      <p class="note" style="margin:0 0 8px${over ? ';color:#A33;font-weight:700' : ''}">${over ? '사진이 ' + (d.photos.length - max) + '장 많아요. 빼야 저장할 수 있어요. ' : ''}${d.reorder ? '사진을 끌어서 옮기거나 ◀ ▶를 누르세요. 맨 앞 사진이 대표 사진이에요.' : `하루 ${PER_DAY}장씩, 이 여행은 ${tripDays(d.start, d.end)}일이라 최대 ${max}장 · 사진을 누르면 대표 사진이 돼요`}</p>
+      <div class="grid4${d.reorder ? ' reorder' : ''}">${!d.reorder && d.photos.length < max ? `<label class="ph add" for="fileIn">${px('input_camera')}여러 장 추가</label>` : ''}${ph}</div>
       <input id="fileIn" type="file" accept="image/*" multiple hidden></section>
-    <section class="sec"><label class="f" for="tt">여행 제목</label><input id="tt" class="inp" data-bind="title" value="${esc(d.title)}" placeholder="예: 강릉 여름휴가" maxlength="60"></section>
-    <section class="sec" style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div><label class="f" for="ts">출발</label><input id="ts" type="date" class="inp" data-bind="start" value="${esc(d.start)}"></div><div><label class="f" for="te">도착</label><input id="te" type="date" class="inp" data-bind="end" value="${esc(d.end)}"></div></section>
-    <section class="sec"><label class="f">여행지</label><div class="chips">${d.places.map((p, i) => `<span class="chip">${p.k === 'w' ? flag(p.iso) + ' ' : ''}${esc(areaLabel(p) || p.region)}<button type="button" class="ib" style="width:28px;height:28px" data-act="rmplace" data-i="${i}" aria-label="여행지 빼기">×</button></span>`).join('')}<button type="button" class="chip ghost" data-act="pick">+ 여행지 추가</button></div></section>
-    <section class="sec"><label class="f">함께 간 가족</label>${S.family.length ? `<div class="chips">${S.family.map((f) => { const on = d.family.includes(f.id), a = age(f.birth, d.start); return `<button type="button" class="chip${on ? ' on' : ''}" data-act="fam" data-id="${esc(f.id)}" aria-pressed="${on}">${esc(f.name)}${a != null ? ' · ' + a + '살' : ''}</button>`; }).join('')}</div><p class="note">출발일 기준 나이가 자동으로 붙어요.</p>` : `<p class="note">설정에서 가족과 생일을 넣으면 여기서 고를 수 있어요.</p>`}</section>
-    <section class="sec"><div style="display:flex;align-items:center"><label class="f" style="flex:1;margin:0">다녀온 장소 <span class="mut" style="font-weight:500">${linked.length}곳</span></label><button type="button" class="btn sm" data-act="visitadd" data-draft="1">+ 장소</button></div>${linked.map((p) => `<div class="row" style="border-bottom-width:1px"><span class="tag">${esc(p.type)}</span><span class="t"><b>${esc(p.name)}</b><small>${esc(areaLabel(p.area))}${p.rating ? ' · <span style="color:var(--c0)">' + starText(p.rating) + '</span>' : ''}</small></span></div>`).join('')}</section>
+    <section class="sec"><div class="lab">${px('tab_home')}함께 간 가족</div>${S.family.length ? `<div class="chips">${S.family.map((f) => { const on = d.family.includes(f.id), a = age(f.birth, d.start); return `<button type="button" class="chip${on ? ' on' : ''}" data-act="fam" data-id="${esc(f.id)}" aria-pressed="${on}">${avatar(f, 24)}${esc(f.name)}${a != null ? ' · ' + a + '살' : ''}</button>`; }).join('')}</div><p class="note">출발일 기준 나이가 자동으로 붙어요.</p>` : `<p class="note">설정에서 가족과 생일을 넣으면 여기서 고를 수 있어요.</p>`}</section>
+    <section class="sec"><div style="display:flex;align-items:center"><div class="lab" style="flex:1;margin:0">${px('map_selected')}다녀온 장소 <span class="mut" style="font-size:14px">${linked.length}곳</span></div><button type="button" class="btn sm" data-act="visitadd" data-draft="1">+ 장소</button></div>${linked.map((p) => `<div class="row">${typeIco(p.type)}<span class="t"><b>${esc(p.name)}</b><small>${esc(areaLabel(p.area))}${p.rating ? ' · <span style="color:var(--c0)">' + starText(p.rating) + '</span>' : ''}</small></span></div>`).join('')}</section>
     ${S.shares.some((s) => s.scope === 'some') ? `<section class="sec"><label class="f">공유 링크에 넣기</label><div class="chips">${S.shares.filter((s) => s.scope === 'some').map((s) => { const on = d.shareIn.includes(s.id); return `<button type="button" class="chip${on ? ' on' : ''}" data-act="dshare" data-id="${esc(s.id)}" aria-pressed="${on}">${esc(s.name)}</button>`; }).join('')}</div><p class="note">'전체 여행' 링크에는 고르지 않아도 자동으로 들어가요.</p></section>` : ''}
-    <section class="sec"><label class="f" for="tm">기록</label><textarea id="tm" class="inp" data-bind="memo" placeholder="그날의 이야기, 맛집, 아이가 한 말…">${esc(d.memo)}</textarea></section>
-    <div class="sec"><button type="button" class="btn dark" data-act="save">여행 저장하기</button></div></form>`;
+    <section class="sec"><div class="lab"><label for="tm" style="display:flex;align-items:center;gap:8px">${px('input_memo')}여행 이야기</label></div><textarea id="tm" class="inp" data-bind="memo" placeholder="이번 여행에서 기억에 남는 순간을 자유롭게 적어 보세요. ♡">${esc(d.memo)}</textarea></section>
+    </div>
+    <div class="sec" style="position:relative;padding-bottom:70px"><button type="button" class="btn dark" data-act="save" style="font-size:21px">저장하기</button>
+      <img src="img/px/cat.png" alt="" style="position:absolute;right:-6px;bottom:0;width:78px;pointer-events:none"></div></form>`;
 }
 function pickHtml() {
   const P = S.pick;
@@ -506,7 +604,7 @@ function visitSheet() {
 /* ================= 저장 완료 / 설정 ================= */
 function vSaved() {
   const t = S.trips.find((x) => x.id === S.view.id) || {};
-  return `<div class="pad" style="text-align:center;padding-top:70px"><img src="img/saved.png" alt="" style="width:200px"><h1 style="font-size:24px;margin:14px 0 4px">여행이 저장됐어요</h1>
+  return `<div class="pad" style="text-align:center;padding-top:70px"><img src="img/px/save_complete.png" alt="" style="width:230px"><h1 style="font-size:28px;margin:14px 0 4px;color:var(--woodd)">저장 완료!</h1>
     <p class="mut" style="margin:0">${esc(t.title)} · ${esc(range(t))}<br>${esc((t.places || []).map(areaLabel).join(', '))} 지도에 칠해졌어요</p>
     <div style="display:flex;flex-direction:column;gap:10px;margin-top:40px"><button class="btn dark" data-act="mapof" data-id="${esc(t.id)}">지도에서 보기</button><button class="btn" data-act="tripreplace" data-id="${esc(t.id)}">여행 기록 보기</button><button class="btn" data-act="home" style="border:none">홈으로</button></div></div>`;
 }
@@ -529,7 +627,7 @@ function vSettings() {
     <section class="sec"><h2>공유 링크</h2>${S.store && S.store.canShare ? `<p class="note" style="margin:0 0 8px">할머니처럼 로그인 없이 볼 수 있는 보기 전용 링크를 만들어요. 가족용, 지인용처럼 여러 개 만들 수 있어요.</p><button class="btn" data-act="go" data-v="shares">공유 링크 관리${S.shares.length ? ' · ' + S.shares.length + '개' : ''}</button>` : '<p class="note" style="margin:0">공유 링크는 구글 드라이브에 저장할 때 쓸 수 있어요.</p>'}</section>
     <section class="sec"><h2>보기</h2>${switchRow('bigtext', LS.get('ft.big') === '1', '글씨 크게', '화면 전체를 조금 크게 보여 줘요')}</section>
     <section class="sec"><a class="btn" href="privacy.html" target="_blank" rel="noopener">개인정보처리방침</a></section>
-    <section class="sec"><h2>지도 데이터</h2><p class="note" style="margin:0">국내: 2018년 행정구역 경계에 2023년 군위군 대구 편입 반영 · 해외: Natural Earth 국가 경계를 17개 권역으로 묶음</p></section></div>`;
+    <section class="sec"><h2>지도 데이터</h2><p class="note" style="margin:0">국내: 2018년 행정구역 경계에 2023년 군위군 대구 편입 반영 · 해외: Natural Earth 국가 경계를 ${REGION_N()}개 권역으로 묶음</p></section></div>`;
 }
 function famSection() {
   const R = S.famReorder, list = R || S.family, n = list.length;
@@ -538,8 +636,8 @@ function famSection() {
   return `<div style="display:flex;align-items:center;gap:6px"><h2 style="flex:1;margin:0">우리 가족</h2>${btns}</div>
     <p class="note">${R ? '끌어서 옮기거나 ▲ ▼를 누르세요. 이 순서대로 여행에 이름이 나와요.' : '이름을 누르면 그 사람의 여행 연표가 열려요. 생일을 넣으면 여행마다 그때 나이(만 나이)가 붙어요.'}</p>
     <div class="${R ? 'reorder' : ''}">${list.map((f, i) => R
-      ? `<div class="row famrow" data-dg="fam" data-di="${i}"><span class="grip" aria-hidden="true">≡</span><span class="t"><b>${esc(f.name)}</b></span><button class="ib" data-act="famup" data-i="${i}" aria-label="${esc(f.name)} 위로" ${i ? '' : 'disabled'}>▲</button><button class="ib" data-act="famdown" data-i="${i}" aria-label="${esc(f.name)} 아래로" ${i < n - 1 ? '' : 'disabled'}>▼</button></div>`
-      : `<div class="row" style="padding:0;gap:0"><button class="row" data-act="person" data-id="${esc(f.id)}" style="border:none;flex:1"><span class="t"><b>${esc(f.name)}${f.def === false ? '<span class="gonetag" style="background:var(--c1)">가끔 함께</span>' : ''}</b><small>${f.birth ? esc(dot(f.birth)) + ' · 지금 ' + age(f.birth, today()) + '살' : '생일 없음'} · 여행 ${S.trips.filter((t) => (t.family || []).includes(f.id)).length}번</small></span>${ico.chev}</button><button class="ib" data-act="famedit" data-id="${esc(f.id)}" aria-label="${esc(f.name)} 고치기">${ico.edit}</button></div>`).join('') || '<p class="note">아직 없어요.</p>'}</div>`;
+      ? `<div class="row famrow" data-dg="fam" data-di="${i}"><span class="grip" aria-hidden="true">≡</span>${avatar(f, 32)}<span class="t"><b>${esc(f.name)}</b></span><button class="ib" data-act="famup" data-i="${i}" aria-label="${esc(f.name)} 위로" ${i ? '' : 'disabled'}>▲</button><button class="ib" data-act="famdown" data-i="${i}" aria-label="${esc(f.name)} 아래로" ${i < n - 1 ? '' : 'disabled'}>▼</button></div>`
+      : `<div class="row" style="padding:0;gap:0"><button class="row" data-act="person" data-id="${esc(f.id)}" style="border:none;flex:1">${avatar(f, 44)}<span class="t"><b>${esc(f.name)}${f.def === false ? '<span class="gonetag" style="background:var(--c1)">가끔 함께</span>' : ''}</b><small>${f.birth ? esc(dot(f.birth)) + ' · 지금 ' + age(f.birth, today()) + '살' : '생일 없음'} · 여행 ${S.trips.filter((t) => (t.family || []).includes(f.id)).length}번</small></span>${ico.chev}</button><button class="ib" data-act="famedit" data-id="${esc(f.id)}" aria-label="${esc(f.name)} 고치기">${ico.edit}</button></div>`).join('') || '<p class="note">아직 없어요.</p>'}</div>`;
 }
 function vPerson() {
   const f = S.family.find((x) => x.id === S.view.id);
@@ -564,8 +662,9 @@ function vPerson() {
   });
   const now = f.birth ? age(f.birth, today()) : null;
   return top(f.name + ' 여행 연표', now != null ? '지금 ' + now + '살' : '', RO() ? '' : `<button class="ib" data-act="famedit" data-id="${esc(f.id)}" aria-label="${esc(f.name)} 고치기">${ico.edit}</button>`) + `<div class="pad">
+    ${charOf(f) ? `<img src="img/px/${charOf(f)}_full.png" alt="" style="display:block;width:96px;margin:10px auto 0">` : ''}
     <div class="stat" style="margin-top:8px"><span>여행 <b>${ts.length}</b>번</span><span>시·도 <b>${sido.size}</b>곳</span><span>해외 <b>${regions.size}</b>권역</span></div>
-    <div class="timeline">${groups.map((g) => `<h3>${esc(g.key)}</h3>${g.list.map(({ t, tags }) => `<button class="row" data-act="trip" data-id="${esc(t.id)}"><span class="t"><small>${esc(range(t))} · ${esc((t.places || []).map(areaLabel).join(', '))}</small><b>${esc(t.title)}</b>${tags.length ? `<span style="margin-top:3px">${tags.map((x) => `<span class="tt">${esc(x)}</span>`).join('')}</span>` : ''}</span>${ico.chev}</button>`).join('')}`).join('') || '<div class="empty"><img src="img/empty.png" alt="">아직 함께 간 여행이 없어요</div>'}</div></div>`;
+    <div class="timeline">${groups.map((g) => `<h3>${esc(g.key)}</h3>${g.list.map(({ t, tags }) => `<button class="row" data-act="trip" data-id="${esc(t.id)}"><span class="t"><small>${esc(range(t))} · ${esc((t.places || []).map(areaLabel).join(', '))}</small><b>${esc(t.title)}</b>${tags.length ? `<span style="margin-top:3px">${tags.map((x) => `<span class="tt">${esc(x)}</span>`).join('')}</span>` : ''}</span>${ico.chev}</button>`).join('')}`).join('') || '<div class="empty"><img src="img/px/empty_record.png" alt="">아직 함께 간 여행이 없어요</div>'}</div></div>`;
 }
 function ssPickHtml() {
   const ts = T().filter((t) => (t.photos || []).length);
@@ -609,7 +708,7 @@ function vShares() {
     <p class="note">링크를 아는 사람은 누구나 볼 수 있어요. 가족 단톡방처럼 믿을 수 있는 곳에만 보내세요. 가족 생일은 공유되지 않고, 여행 때 나이만 보여요.</p>
     ${S.shares.map((s) => `<article class="card"><div style="display:flex;align-items:baseline;gap:8px"><b style="flex:1;font-size:17px">${esc(s.name)}</b><span class="mut" style="font-size:13px">${s.scope === 'all' ? '전체 여행' : '여행 ' + (s.trips || []).filter((id) => S.trips.some((t) => t.id === id)).length + '개'}</span></div>
       <p class="note" style="margin:2px 0 10px">${s.memo ? '여행 메모 보임' : '여행 메모 숨김'} · ${s.notes ? '장소 별점·평 보임' : '장소 별점·평 숨김'}${s.fileId ? '' : ' · 아직 올리지 못했어요'}</p>
-      <div style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn sm dark" data-act="sharesend" data-id="${esc(s.id)}" ${s.fileId ? '' : 'disabled'}>링크 보내기</button><button class="btn sm" data-act="sharecopy" data-id="${esc(s.id)}" ${s.fileId ? '' : 'disabled'}>복사</button><button class="btn sm" data-act="shareedit" data-id="${esc(s.id)}">고치기</button><button class="btn sm" data-act="sharestop" data-id="${esc(s.id)}" style="border-style:dashed">공유 중지</button></div></article>`).join('') || '<div class="empty"><img src="img/empty.png" alt="">아직 만든 링크가 없어요</div>'}
+      <div style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn sm dark" data-act="sharesend" data-id="${esc(s.id)}" ${s.fileId ? '' : 'disabled'}>링크 보내기</button><button class="btn sm" data-act="sharecopy" data-id="${esc(s.id)}" ${s.fileId ? '' : 'disabled'}>복사</button><button class="btn sm" data-act="shareedit" data-id="${esc(s.id)}">고치기</button><button class="btn sm" data-act="sharestop" data-id="${esc(s.id)}" style="border-style:dashed">공유 중지</button></div></article>`).join('') || '<div class="empty"><img src="img/px/empty_record.png" alt="">아직 만든 링크가 없어요</div>'}
     <div style="margin-top:18px"><button class="btn dark" data-act="sharenew">+ 새 공유 링크</button></div></div>`;
 }
 function shareSheet() {
@@ -666,6 +765,7 @@ function famSheet() {
   return `<button class="scrim" data-act="ovclose" aria-label="닫기"></button><section class="sheet" role="dialog" aria-label="가족"><div class="grab"></div><h2>${f.created ? '가족 고치기' : '가족 추가'}</h2>
     <label class="f" for="fn">호칭이나 이름</label><input id="fn" class="inp" data-fbind="name" value="${esc(f.name)}" placeholder="예: 첫째" maxlength="20">
     <label class="f" for="fb" style="margin-top:14px">생일</label><input id="fb" type="date" class="inp" data-fbind="birth" value="${esc(f.birth)}">
+    <label class="f" style="margin-top:14px">캐릭터</label><div class="chips">${CHARS.map(([c, l]) => { const on = charOf(f) === c; return `<button class="chip${on ? ' on' : ''}" data-act="famchar" data-c="${c}" aria-pressed="${on}"><img class="av" src="img/px/${c}_profile.png" alt="" style="width:28px;height:28px">${l}</button>`; }).join('')}<button class="chip${!charOf(f) ? ' on' : ''}" data-act="famchar" data-c="" aria-pressed="${!charOf(f)}">없음</button></div>
     <div style="margin-top:8px">${switchRow('famdef', f.def !== false, '새 여행에 기본으로 넣기', '끄면 새 여행을 기록할 때 체크되지 않은 채로 나와요. 할머니, 할아버지처럼 가끔 함께하는 가족에게 좋아요.')}</div>
     <div style="display:flex;gap:8px;margin-top:18px">${f.created ? '<button class="btn" data-act="famdel" style="border-style:dashed">빼기</button>' : ''}<button class="btn dark" data-act="famsave">저장</button></div></section>`;
 }
@@ -688,16 +788,16 @@ function lbHtml() {
 }
 function progressHtml() {
   const o = S.ov;
-  return `<div class="scrim" style="display:flex;align-items:center;justify-content:center"><div class="card" style="background:var(--bg);width:300px;text-align:center"><img src="img/syncing.png" alt="" style="width:130px"><p style="margin:6px 0 10px;font-weight:700">${esc(o.msg)}</p><div class="progress"><div style="width:${Math.round(o.done / Math.max(1, o.total) * 100)}%"></div></div><p class="note">${o.done} / ${o.total}</p></div></div>`;
+  return `<div class="scrim" style="display:flex;align-items:center;justify-content:center"><div class="card" style="background:var(--bg);width:300px;text-align:center"><img src="img/px/syncing.png" alt="" style="width:150px"><p style="margin:6px 0 10px;font-weight:700">${esc(o.msg)}</p><div class="progress"><div style="width:${Math.round(o.done / Math.max(1, o.total) * 100)}%"></div></div><p class="note">${o.done} / ${o.total}</p></div></div>`;
 }
 
 /* ================= 첫 실행 (구글 로그인) ================= */
 function vSignin() {
   return `<div class="pad" style="text-align:center;padding-top:60px">
-    <img src="img/icon-192.png" alt="우리 가족 여행기록 아이콘" style="width:92px;height:92px;border-radius:22px;border:1.5px solid var(--line)">
-    <h1 style="font-size:26px;margin:14px 0 4px">우리 가족 여행기록</h1>
+    <img src="img/icon-192.png" alt="우리 가족 여행기록 아이콘" style="width:104px;height:104px;border-radius:24px;border:3px solid var(--woodd)">
+    <h1 class="homesign" style="margin:14px 0 6px;font-size:26px">우리 가족 여행기록<small>Family Travel Diary</small></h1>
     <p class="mut" style="margin:0">다녀온 곳을 지도에 칠하고<br>사진과 이야기를 함께 남겨요</p>
-    <img src="img/drive.png" alt="사진이 구글 드라이브로 저장되는 그림" style="width:280px;margin-top:18px">
+    <img src="img/px/drive_connect.png" alt="구름 위 구글 드라이브 그림" style="width:240px;margin-top:14px">
     <div class="card" style="text-align:left;font-size:14px;line-height:1.6"><b>저장</b> · 기록과 사진 원본은 내 구글 드라이브의 '우리가족여행기록' 폴더에만 저장돼요.<br><b>권한</b> · 앱이 만든 파일만 볼 수 있어요. 드라이브의 다른 파일은 열지 않아요.</div>
     <div style="margin-top:14px;text-align:left">${switchRow('signauto', S.signAuto, '다음부터 자동 로그인', '앱을 열면 로그인 없이 바로 보여요. 설정에서 언제든 끌 수 있어요.')}</div>
     <div style="margin-top:16px;display:flex;flex-direction:column;gap:10px"><button class="btn dark" data-act="signin" ${S.busy ? 'disabled' : ''}>${S.busy ? '연결하는 중…' : 'Google 계정으로 시작하기'}</button>
@@ -706,7 +806,7 @@ function vSignin() {
 }
 
 /* ================= 그리기 ================= */
-const VIEWS = { signin: vSignin, home: vHome, kr: vKr, sido: vSido, world: vWorld, trip: vTrip, edit: vEdit, places: vPlaces, place: vPlace, saved: vSaved, settings: vSettings, shares: vShares, person: vPerson };
+const VIEWS = { signin: vSignin, home: vHome, records: vRecords, kr: vKr, sido: vSido, world: vWorld, trip: vTrip, edit: vEdit, places: vPlaces, place: vPlace, saved: vSaved, settings: vSettings, shares: vShares, person: vPerson };
 const $lock = document.createElement('div'); document.body.appendChild($lock);
 let lockTimer = null;
 function renderLock() {
@@ -719,7 +819,10 @@ function renderLock() {
 function render(nav) {
   const wb = document.getElementById('wbox');
   if (wb && !nav) S.wpos = [wb.scrollLeft, wb.scrollTop];
-  $app.innerHTML = (VIEWS[S.view.name] || vHome)();
+  PIXSRC = {};
+  $app.innerHTML = (VIEWS[S.view.name] || vHome)() + tabbarHtml();
+  $app.classList.toggle('tabbed', !!TAB_OF[S.view.name]);
+  drawPix();
   const nb = document.getElementById('wbox');
   if (nb) {
     if (S.wpos && !nav) { nb.scrollLeft = S.wpos[0]; nb.scrollTop = S.wpos[1]; }
@@ -822,7 +925,7 @@ function buildShare(sh) {
     if (p.closed && p.closed.kind) r.closed = p.closed;
     return r;
   }).filter(Boolean);
-  const family = S.family.filter((f) => famUsed.has(f.id)).map((f) => ({ id: f.id, name: f.name }));
+  const family = S.family.filter((f) => famUsed.has(f.id)).map((f) => ({ id: f.id, name: f.name, char: charOf(f) }));
   const photos = [];
   trips.forEach((t) => t.photos.forEach((p) => photos.push(p.id, p.thumb, p.prev)));
   places.forEach((p) => p.visits.forEach((v) => v.photos.forEach((x) => photos.push(x.id, x.thumb, x.prev))));
@@ -980,7 +1083,7 @@ async function addSample() {
     ['한강 피크닉', '2026-02-21', '2026-02-21', [kr('11')], ''],
     ['가평 캠핑', '2025-06-13', '2025-06-14', [kr('31', '가평군')], ''],
     ['싱가포르 3박 4일', '2025-03-01', '2025-03-04', [w('동남아시아', '싱가포르')], ''],
-    ['오사카·교토 겨울여행', '2024-12-26', '2024-12-30', [w('동아시아', '일본')], ''],
+    ['오사카·교토 겨울여행', '2024-12-26', '2024-12-30', [w('일본', '일본')], ''],
     ['다낭 가족여행', '2024-07-13', '2024-07-17', [w('동남아시아', '베트남')], ''],
     ['해운대 · 감천마을', '2024-05-03', '2024-05-04', [kr('21')], ''],
     ['하와이 일주일', '2022-09-10', '2022-09-17', [w('북미', '미국')], '']
@@ -1016,7 +1119,14 @@ const A = {
   places: (el) => { S.filter = '전체'; go('places', { a: el.dataset.a }); },
   selkr: (el) => { S.sel.kr = el.dataset.k; render(); },
   selsg: (el) => { S.sel.sido[S.view.code] = +el.dataset.n; render(); },
-  selw: (el) => { S.sel.world = el.dataset.k; if (el.dataset.close) S.menu = false; render(); },
+  selw: (el) => { S.sel.world = el.dataset.k; S.sel.country = null; if (el.dataset.close) S.menu = false; render(); },
+  selc: (el) => { S.sel.world = el.dataset.k; S.sel.country = el.dataset.c || null; render(); window.scrollTo({ top: 0, behavior: 'smooth' }); },
+  tab: (el) => {
+    let t = el.dataset.t;
+    if (t === 'map') t = S.mapTab || 'kr';
+    if (t === 'kr' || t === 'world') S.mapTab = t;
+    S.stack = []; S.view = { name: t }; S.ov = null; S.menu = false; render(true);
+  },
   menu: () => { S.menu = true; renderOv(); },
   menuclose: () => { S.menu = false; renderOv(); },
   zoom: (el) => {
@@ -1172,6 +1282,7 @@ const A = {
     const f = S.ov.fam; if (!f.name.trim()) { toast('호칭이나 이름을 적어 주세요'); return; }
     const rec = { id: f.id, name: f.name.trim(), birth: f.birth || '' };
     if (f.def === false) rec.def = false;
+    rec.char = charOf(f);
     const next = S.family.some((x) => x.id === rec.id) ? S.family.map((x) => (x.id === rec.id ? rec : x)) : S.family.concat(rec);
     if (!(await persist(() => S.store.saveFamily(next)))) return;
     S.family = next; S.ov = null; render();
@@ -1225,6 +1336,7 @@ const A = {
   whoclear: () => { S.who = []; S.whoOpen = false; render(); },
   person: (el) => go('person', { id: el.dataset.id }),
   /* 가족 */
+  famchar: (el) => { S.ov.fam.char = el.dataset.c; renderOv(); },
   famdef: () => { const f = S.ov.fam; f.def = f.def === false; renderOv(); },
   famorder: () => { S.famReorder = S.family.slice(); render(); },
   famup: (el) => { moveItem('fam', +el.dataset.i, +el.dataset.i - 1); },
@@ -1469,7 +1581,7 @@ function addArea(a) {
 }
 
 const NEEDS_DRIVE = new Set(['save', 'deltrip', 'vsave', 'vdel', 'psave', 'pdel', 'famsave', 'famdel', 'famorderdone', 'regenprev', 'sample', 'importrun', 'wipe', 'backup', 'sharesave', 'sharestop', 'autologin']);
-const VIEW_OK = new Set(['back', 'home', 'go', 'trip', 'sido', 'places', 'place', 'selkr', 'selsg', 'selw', 'menu', 'menuclose', 'zoom', 'filter', 'mapof', 'lb', 'lbstep', 'ovclose', 'bigtext', 'person', 'whoopen', 'whotoggle', 'whoclear', 'sspick', 'ssplay', 'sstap', 'ssspeed', 'ssgo', 'ssclose']);
+const VIEW_OK = new Set(['back', 'home', 'go', 'trip', 'sido', 'places', 'place', 'selkr', 'selsg', 'selw', 'menu', 'menuclose', 'zoom', 'filter', 'mapof', 'lb', 'lbstep', 'ovclose', 'bigtext', 'tab', 'selc', 'person', 'whoopen', 'whotoggle', 'whoclear', 'sspick', 'ssplay', 'sstap', 'ssspeed', 'ssgo', 'ssclose']);
 const LOCK_OK = new Set(['pinkey', 'pindel', 'pinforgot', 'pinforgotno', 'pinforgotyes']);
 document.addEventListener('click', (e) => {
   const el = e.target.closest('[data-act]');
@@ -1574,7 +1686,7 @@ async function loadData() {
 }
 async function openViewer(fileId) {
   const st = window.openShare ? window.openShare(fileId) : null;
-  const fail = (msg) => { $app.innerHTML = `<div class="pad" style="text-align:center;padding-top:80px"><img src="img/empty.png" alt="" style="width:160px"><h1 style="font-size:22px;margin:10px 0 6px">링크를 열 수 없어요</h1><p class="mut" style="margin:0">${msg}</p></div>`; };
+  const fail = (msg) => { $app.innerHTML = `<div class="pad" style="text-align:center;padding-top:80px"><img src="img/px/sync_error.png" alt="" style="width:200px"><h1 style="font-size:24px;margin:10px 0 6px;color:var(--woodd)">링크를 열 수 없어요</h1><p class="mut" style="margin:0">${msg}</p></div>`; };
   if (!st) { fail('주소가 잘못됐거나 아직 준비되지 않은 링크예요.'); return; }
   try {
     const d = await st.load();

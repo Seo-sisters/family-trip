@@ -91,10 +91,10 @@ textarea.inp{padding:10px 14px;resize:vertical;min-height:110px;line-height:1.55
 /* 지도: 바다 위 도트 지도 */
 .mapbox{position:relative;margin:8px auto 0;border:3px solid var(--woodd);border-radius:16px;overflow:hidden;
   background:var(--sea) radial-gradient(#ffffff59 1.2px,transparent 1.6px) 0 0/14px 14px}
-.mapbox .pix,.wmap .pix{display:block;width:100%;height:auto;image-rendering:pixelated;image-rendering:crisp-edges}
+.mapbox .pix,.wmap .pix{display:block;margin:0 auto;image-rendering:pixelated;image-rendering:crisp-edges}
+.mapbox .pix{max-width:none}
 .mapbox svg.hit,.wmap svg.hit{position:absolute;inset:0;width:100%;height:100%}
 .mapbox svg.art,.wmap svg.art{display:block;width:100%;height:auto}
-.pixed svg.art{display:none}
 .mapbox path.r,.wmap path.r,.wmap circle.r{cursor:pointer}
 .mdeco{position:absolute;pointer-events:none}
 .mlab{position:absolute;transform:translate(-50%,-50%);min-height:26px;padding:0 7px;border-radius:8px;border:2px solid var(--woodd);background:#FFFBF1EE;font-size:11px;font-weight:700;white-space:nowrap;color:var(--ink)}

@@ -295,33 +295,79 @@ function krStats() {
 const fillOf = (st) => (st && st.last ? PAL[bucket(st.last)] : PAPER);
 
 /* ================= 도트 지도 그리기 ================= */
-/* 실제 경계 지도를 작은 캔버스에 칠한 뒤 크게 늘려 도트처럼 보이게 한다. 누르는 영역은 위에 투명한 지도로 따로 둔다 */
+/* 한 칸 = DOT 픽셀로 고정. 지역마다 칸을 칠하고, 바다와 맞닿은 칸은 진한 갈색, 다른 지역과 맞닿은 칸은 연한 갈색 한 칸 선.
+   화면 너비나 확대 배율이 바뀌면 칸 수를 늘려 다시 그린다. 누르는 영역은 위에 투명한 지도로 따로 둔다 */
+const DOT = 2;
 let PIXSRC = {}, pixSeq = 0;
-const PIXIMG = new Map();
-function pixMap(art, w, h, k) {
-  const id = 'p' + (++pixSeq); PIXSRC[id] = { art, w, h, k };
-  return `<svg class="art" viewBox="0 0 ${w} ${h}" aria-hidden="true">${art}</svg><canvas class="pix" data-pix="${id}" width="${Math.round(w * k)}" height="${Math.round(h * k)}" aria-hidden="true"></canvas>`;
+const PIXOUT = new Map();
+function pixMap(items, w, h, colorOf) {
+  const id = 'p' + (++pixSeq);
+  PIXSRC[id] = { items, w, h, cols: items.map(colorOf) };
+  return `<canvas class="pix" data-pix="${id}" width="1" height="1" aria-hidden="true"></canvas>`;
+}
+const hexRGB = (h) => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
+function renderDots(src, cw, ch) {
+  const { items, w, h, cols } = src;
+  const key = items.length + '|' + w + '|' + cw + '|' + cols.join();
+  if (PIXOUT.has(key)) return PIXOUT.get(key);
+  const idc = document.createElement('canvas'); idc.width = cw; idc.height = ch;
+  const g = idc.getContext('2d', { willReadFrequently: true });
+  g.setTransform(cw / w, 0, 0, ch / h, 0, 0);
+  items.forEach((r, i) => { g.fillStyle = `rgb(${(i % 16) * 16 + 8},${Math.floor(i / 16) * 64 + 32},0)`; g.fill(new Path2D(r.d)); });
+  const px = g.getImageData(0, 0, cw, ch).data, N = cw * ch, ids = new Int16Array(N);
+  for (let k = 0; k < N; k++) {
+    if (px[k * 4 + 3] < 110) { ids[k] = -1; continue; }
+    const v = Math.round((px[k * 4] - 8) / 16) + 16 * Math.round((px[k * 4 + 1] - 32) / 64);
+    ids[k] = v >= 0 && v < items.length ? v : -1;
+  }
+  const out = document.createElement('canvas'); out.width = cw; out.height = ch;
+  const o = out.getContext('2d'), img = o.createImageData(cw, ch), d = img.data;
+  const C = cols.map(hexRGB), line = hexRGB(BORDER), inner = hexRGB('#B48A5E'), sea = hexRGB('#7FC6EE'), wave = hexRGB('#A9DCF6'), shore = hexRGB('#9AD4F3');
+  for (let y = 0; y < ch; y++) for (let x = 0; x < cw; x++) {
+    const k = y * cw + x, v = ids[k];
+    const l = x > 0 ? ids[k - 1] : -1, r = x < cw - 1 ? ids[k + 1] : -1, u = y > 0 ? ids[k - cw] : -1, dn = y < ch - 1 ? ids[k + cw] : -1;
+    let c;
+    if (v < 0) c = (l >= 0 || r >= 0 || u >= 0 || dn >= 0) ? shore : (y % 9 === 4 && (x + (y >> 1) * 5) % 15 < 3) ? wave : sea;
+    else if (l < 0 || r < 0 || u < 0 || dn < 0) c = line;
+    else if ((l !== v && l < v) || (r !== v && r < v) || (u !== v && u < v) || (dn !== v && dn < v)) c = inner;
+    else c = C[v];
+    d[k * 4] = c[0]; d[k * 4 + 1] = c[1]; d[k * 4 + 2] = c[2]; d[k * 4 + 3] = 255;
+  }
+  o.putImageData(img, 0, 0);
+  PIXOUT.set(key, out); if (PIXOUT.size > 12) PIXOUT.delete(PIXOUT.keys().next().value);
+  return out;
 }
 function drawPix() {
   document.querySelectorAll('canvas[data-pix]').forEach((cv) => {
     const src = PIXSRC[cv.dataset.pix]; if (!src) return;
-    const key = src.k + '|' + src.art;
-    const draw = (img) => { const c = cv.getContext('2d'); c.imageSmoothingEnabled = false; c.clearRect(0, 0, cv.width, cv.height); c.drawImage(img, 0, 0, cv.width, cv.height); cv.parentNode.classList.add('pixed'); };
-    const hit = PIXIMG.get(key);
-    if (hit) { draw(hit); return; }
-    const img = new Image();
-    img.onload = () => { PIXIMG.set(key, img); if (PIXIMG.size > 24) PIXIMG.delete(PIXIMG.keys().next().value); if (cv.isConnected) draw(img); };
-    img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${src.w} ${src.h}" width="${cv.width}" height="${cv.height}" shape-rendering="crispEdges">${src.art}</svg>`);
+    const box = cv.parentNode, wmap = box.classList.contains('wmap');
+    if (!wmap) box.style.width = '';
+    const cssW = wmap ? parseFloat(box.style.width) : box.clientWidth;
+    if (!cssW) return;
+    const cw = Math.max(20, Math.floor(cssW / DOT)), ch = Math.round(cw * src.h / src.w);
+    const dots = renderDots(src, cw, ch);
+    cv.width = cw; cv.height = ch;
+    const c = cv.getContext('2d'); c.imageSmoothingEnabled = false; c.drawImage(dots, 0, 0);
+    cv.style.width = cw * DOT + 'px'; cv.style.height = ch * DOT + 'px';
+    if (wmap) { box.style.width = cw * DOT + 'px'; scaleMarks(box, S.z); }
+    else box.style.width = cw * DOT + (box.offsetWidth - box.clientWidth) + 'px';
   });
 }
+let pixResize = null;
+window.addEventListener('resize', () => { clearTimeout(pixResize); pixResize = setTimeout(drawPix, 150); });
 const selLine = (d, w) => `<path d="${d}" fill="none" stroke="${BORDER}" stroke-width="${w * 2}" stroke-linejoin="round" pointer-events="none"/><path d="${d}" fill="none" stroke="#FFD84A" stroke-width="${w}" stroke-linejoin="round" pointer-events="none"/>`;
-const flagAt = (x, y, s) => `<image href="img/px/map_visited.png" x="${(x - s * 0.28).toFixed(1)}" y="${(y - s * 0.9).toFixed(1)}" width="${s}" height="${s}" pointer-events="none"/>`;
+const flagAt = (x, y, s) => `<image href="img/px/map_visited.png" data-fx="${x}" data-fy="${y}" data-fs="${s}" x="${(x - s * 0.28).toFixed(1)}" y="${(y - s * 0.9).toFixed(1)}" width="${s}" height="${s}" pointer-events="none"/>`;
+/* 세계 지도를 확대해도 깃발·섬 표시가 같이 커지지 않게 */
+function scaleMarks(box, z) {
+  const k = Math.pow(z, 0.75);
+  box.querySelectorAll('image[data-fs]').forEach((im) => { const s = im.dataset.fs / k, x = +im.dataset.fx, y = +im.dataset.fy; im.setAttribute('width', s); im.setAttribute('height', s); im.setAttribute('x', (x - s * 0.28).toFixed(2)); im.setAttribute('y', (y - s * 0.9).toFixed(2)); });
+  box.querySelectorAll('circle[data-r]').forEach((c) => c.setAttribute('r', (c.dataset.r / k).toFixed(2)));
+}
 
 /* ================= 화면: 국내 ================= */
 function vKr() {
   const K = S.kr.sido, st = krStats().sido, sel = S.sel.kr;
   const visited = Object.keys(st).length;
-  const art = K.items.map((i) => { const f = fillOf(st[i.code]); return `<path d="${i.d}" fill="${f}" stroke="${f}" stroke-width="1"/>`; }).join('') + `<path d="${K.borders}" fill="none" stroke="${BORDER}" stroke-width="1.7" stroke-linejoin="round"/>`;
   const hit = K.items.map((i) => `<path class="r" data-act="selkr" data-k="${i.code}" d="${i.d}" fill="#000" fill-opacity="0"><title>${esc(i.name)}</title></path>`).join('');
   const s = sel && sidoBy(sel);
   const flags = K.items.filter((i) => st[i.code] && !isMetro(i.code) && i.f).map((i) => flagAt(i.f[0], i.f[1], 20)).join('');
@@ -339,8 +385,8 @@ function vKr() {
       </div></div>`;
   }
   return top('국내 여행') + mapSeg() + whoBar() +
-    `<div class="pad"><div class="mapbox" style="max-width:${K.w + 6}px">${pixMap(art, K.w, K.h, 0.6)}
-      <svg class="hit" viewBox="0 0 ${K.w} ${K.h}" role="img" aria-label="대한민국 시·도 지도">${hit}${s ? selLine(s.o, 2.4) : ''}${flags}</svg>
+    `<div class="pad"><div class="mapbox" style="max-width:${K.w + 6}px">${pixMap(K.items, K.w, K.h, (i) => fillOf(st[i.code]))}
+      <svg class="hit" viewBox="0 0 ${K.w} ${K.h}" preserveAspectRatio="none" role="img" aria-label="대한민국 시·도 지도">${hit}${s ? selLine(s.o, 2.4) : ''}${flags}</svg>
       <img class="mdeco" src="img/px/boat.png" alt="" style="left:4%;bottom:22%;width:17%">
       <img class="mdeco" src="img/px/lighthouse.png" alt="" style="right:3%;bottom:3%;width:16%">
       ${chips}
@@ -352,7 +398,6 @@ function vSido() {
   const code = S.view.code, G = S.kr.sigun[code], st = krStats().sigun;
   const sel = S.sel.sido[code];
   const fs = G.items.length > 25 ? 9 : 10.5;
-  const art = G.items.map((i) => { const f = fillOf(st[code + '|' + i.name]); return `<path d="${i.d}" fill="${f}" stroke="${f}" stroke-width="1"/>`; }).join('') + `<path d="${G.borders}" fill="none" stroke="${BORDER}" stroke-width="2" stroke-linejoin="round"/>`;
   const hit = G.items.map((i, n) => `<path class="r" data-act="selsg" data-n="${n}" d="${i.d}" fill="#000" fill-opacity="0"><title>${esc(i.name)}</title></path>`).join('');
   const labels = G.items.map((i) => `<text x="${i.cx}" y="${i.cy}" text-anchor="middle" dominant-baseline="middle" font-size="${fs}" font-family="Jua, sans-serif" fill="${BORDER}" stroke="#FFFBF1" stroke-width="3" paint-order="stroke" pointer-events="none">${esc(i.name.replace(/(시|군)$/, ''))}</text>`).join('');
   const si = sel != null ? G.items[sel] : null;
@@ -367,8 +412,8 @@ function vSido() {
       <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap"><button class="btn sm dark" data-act="places" data-a="${esc(a)}">장소 모아보기 · ${pl}곳</button>${RO() ? '' : `<button class="btn sm" data-act="new" data-a="${esc(a)}">+ 기록</button>`}</div></div>`;
   }
   return top(G.name, '국내 여행') + whoBar() +
-    `<div class="pad"><div class="mapbox" style="max-width:${G.w + 6}px">${pixMap(art, G.w, G.h, 0.6)}
-      <svg class="hit" viewBox="0 0 ${G.w} ${G.h}" role="img" aria-label="${esc(G.name)} 시·군 지도">${hit}${si ? selLine(si.o, 2.2) : ''}${labels}</svg>
+    `<div class="pad"><div class="mapbox" style="max-width:${G.w + 6}px">${pixMap(G.items, G.w, G.h, (i) => fillOf(st[code + '|' + i.name]))}
+      <svg class="hit" viewBox="0 0 ${G.w} ${G.h}" preserveAspectRatio="none" role="img" aria-label="${esc(G.name)} 시·군 지도">${hit}${si ? selLine(si.o, 2.2) : ''}${labels}</svg>
       <span class="badge" style="position:absolute;right:8px;top:8px">${px('map_visited')}${visited} / ${G.items.length}</span></div>${legend(false)}${card}</div>`;
 }
 
@@ -392,10 +437,9 @@ function countryStats() {
 }
 function vWorld() {
   const W = S.world, ws = worldStats(), sel = S.sel.world, z = S.z, selC = sel && S.sel.country;
-  const art = W.items.map((i) => { const f = i.name === '한국' ? '#E9DFC8' : ws.color(i.name); return `<path d="${i.d}" fill="${f}" stroke="${f}" stroke-width="0.6"/>`; }).join('') + `<path d="${W.borders}" fill="none" stroke="${BORDER}" stroke-width="1.2" stroke-linejoin="round"/>`;
   const hit = W.items.filter((i) => i.name !== '한국').map((i) => `<path class="r" data-act="selw" data-k="${esc(i.name)}" d="${i.d}" fill="#000" fill-opacity="0"><title>${esc(i.name)}</title></path>`).join('');
   const markTo = { '괌·사이판': '태평양 섬', '하와이': '북미', '몰디브': '남아시아', '피지': '태평양 섬', '대만': '대만' };
-  const marks = Object.entries(W.marks).filter(([n]) => markTo[n]).map(([n, [x, y]]) => `<circle class="r" data-act="selw" data-k="${markTo[n]}" cx="${x}" cy="${y}" r="3.2" fill="${ws.r[markTo[n]] ? PAL[1] : PAPER}" stroke="${BORDER}" stroke-width="1"><title>${n}</title></circle>`).join('');
+  const marks = Object.entries(W.marks).filter(([n]) => markTo[n]).map(([n, [x, y]]) => `<circle class="r" data-act="selw" data-k="${markTo[n]}" cx="${x}" cy="${y}" r="3.2" data-r="3.2" fill="${ws.r[markTo[n]] ? PAL[1] : PAPER}" stroke="${BORDER}" stroke-width="1"><title>${n}</title></circle>`).join('');
   const flags = W.items.filter((i) => i.name !== '한국' && ws.r[i.name] && i.f).map((i) => flagAt(i.f[0], i.f[1], 11)).join('');
   const si = sel && W.items.find((i) => i.name === sel);
   let card = '<p class="note">지도에서 권역을 누르세요. 오른쪽 위 목록 버튼이나 아래 나라 목록으로도 고를 수 있어요.</p>';
@@ -412,8 +456,8 @@ function vWorld() {
   const legacy = T().filter((t) => (t.places || []).some((p) => p.k === 'w' && p.region === '동아시아')).length;
   const right = `<button class="ib" data-act="menu" aria-label="권역 목록으로 고르기">${ico.list}</button>`;
   return top('해외 여행', Object.keys(ws.r).filter((r) => r !== '동아시아').length + ' / ' + REGION_N() + ' 권역', right) + mapSeg() + whoBar() +
-    `<div class="pad"><div style="position:relative;margin-top:8px"><div class="wbox" id="wbox"><div class="wmap" style="width:${Math.round(W.w * z * 1.05)}px">${pixMap(art, W.w, W.h, 0.8)}
-      <svg class="hit" viewBox="0 0 ${W.w} ${W.h}" role="img" aria-label="세계 권역 지도">${hit}${si ? selLine(si.o, 1.4) : ''}${marks}${flags}</svg></div></div>
+    `<div class="pad"><div style="position:relative;margin-top:8px"><div class="wbox" id="wbox"><div class="wmap" style="width:${Math.round(W.w * z * 1.05)}px">${pixMap(W.items, W.w, W.h, (i) => (i.name === '한국' ? '#E9DFC8' : ws.color(i.name)))}
+      <svg class="hit" viewBox="0 0 ${W.w} ${W.h}" preserveAspectRatio="none" role="img" aria-label="세계 권역 지도">${hit}${si ? selLine(si.o, 1.4) : ''}${marks}${flags}</svg></div></div>
       <img class="mdeco" src="img/px/airplane.png" alt="" style="left:10px;top:8px;width:64px">
       <div class="zoom"><button data-act="zoom" data-f="1.35" aria-label="확대">+</button><button data-act="zoom" data-f="0.74" aria-label="축소">−</button></div></div>
       ${legend(true)}
@@ -1130,11 +1174,14 @@ const A = {
   menu: () => { S.menu = true; renderOv(); },
   menuclose: () => { S.menu = false; renderOv(); },
   zoom: (el) => {
-    const b = document.getElementById('wbox'), svg = document.getElementById('wsvg');
+    const b = document.getElementById('wbox'), m = b && b.querySelector('.wmap');
     const oz = S.z, nz = Math.max(1, Math.min(4, oz * +el.dataset.f));
-    const cx = (b.scrollLeft + b.clientWidth / 2) / oz, cy = (b.scrollTop + b.clientHeight / 2) / oz;
-    S.z = nz; svg.style.width = Math.round(S.world.w * nz * 1.05) + 'px';
-    b.scrollLeft = cx * nz - b.clientWidth / 2; b.scrollTop = cy * nz - b.clientHeight / 2;
+    if (!m || nz === oz) return;
+    const ow = m.offsetWidth, oh = m.offsetHeight;
+    const fx = (b.scrollLeft + b.clientWidth / 2) / ow, fy = (b.scrollTop + b.clientHeight / 2) / oh;
+    S.z = nz; m.style.width = Math.round(S.world.w * nz * 1.05) + 'px';
+    drawPix();
+    b.scrollLeft = fx * m.offsetWidth - b.clientWidth / 2; b.scrollTop = fy * m.offsetHeight - b.clientHeight / 2;
   },
   filter: (el) => { S.filter = el.dataset.t; render(); },
   share: () => toast('공유 링크는 구글 드라이브를 연결한 뒤에 쓸 수 있어요'),
